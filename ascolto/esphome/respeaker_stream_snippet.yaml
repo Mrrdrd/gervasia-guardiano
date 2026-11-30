@@ -1,0 +1,36 @@
+# NOT APPLIED. Draft to append to respeaker-salotto.yaml when Gabe says go.
+# What it does: every chunk of sound the ReSpeaker microphone produces is also
+# sent over the home network (UDP) to the HP, where the "ascolto" add-on keeps
+# the last 20 minutes in memory. Nothing is written on the ReSpeaker itself.
+#
+# Why this works even when the wake word is missed: on the ReSpeaker the wake
+# word detector keeps the microphone running all the time, so the sound flows
+# continuously, not only after "Ehi Gervàsia".
+#
+# Traffic: 16 kHz, 16 bit, 2 channels = about 64 KB/s (0.5 Mbit/s) on the LAN.
+#
+# Before applying: run editor/validate_yaml. The on_data argument type changed
+# across ESPHome versions (std::vector<int16_t> in old ones, std::vector<uint8_t>
+# raw bytes in new ones). This draft assumes raw bytes (2025.x and later).
+
+esphome:
+  includes:
+    - ascolto_udp.h      # small helper file in the same folder, sends the audio
+
+microphone:
+  - id: !extend i2s_mics
+    on_data:
+      - lambda: 'ascolto::send(x, "192.168.68.20", 5055);'
+
+# Optional, not required. Needs "Allow the device to perform Home Assistant
+# actions" switched on for this device in the ESPHome integration. A button on the ReSpeaker page in HA to mark
+# "it just missed me" without speaking. The add-on listens for this event.
+button:
+  - platform: template
+    name: "Segna: non mi ha sentito"
+    id: segna_mancato
+    on_press:
+      - homeassistant.event:
+          event: esphome.ascolto_segna
+          data:
+            source: respeaker_salotto
