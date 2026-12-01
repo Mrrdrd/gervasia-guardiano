@@ -21,7 +21,7 @@ options:
   out_dir: /share/ascolto
   keep_days: 14
   max_clips_per_hour: 60
-  wake_before_s: 8
+  wake_before_s: 20
   wake_after_s: 4
   segna_before_s: 30
   respeaker_entity: assist_satellite.respeaker_salotto_assist_satellite
@@ -31,7 +31,7 @@ options:
   segna_words: ["segna", "segno", "segnalo", "non mi hai sentito"]
   shadow_model: /homeassistant/esphome/hey_gervasia_v2/hey_gervasia_v2.json
   shadow_cutoff: 0.5
-  near_min: 0.2
+  near_min: 0.05
   shadow_channel: 0
 schema:
   udp_port: port

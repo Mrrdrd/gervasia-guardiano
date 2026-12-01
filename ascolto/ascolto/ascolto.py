@@ -223,7 +223,7 @@ class Recorder:
         now = time.time()
         while self.clip_times and now - self.clip_times[0] > 3600:
             self.clip_times.popleft()
-        if len(self.clip_times) >= self.o["max_clips_per_hour"] and kind != "segna":
+        if len(self.clip_times) >= self.o["max_clips_per_hour"] and kind == "near":
             LOG.info("skip %s: hourly limit", kind)
             return
         # The newest sample in the ring arrived at ring.wall. The clip must end at
