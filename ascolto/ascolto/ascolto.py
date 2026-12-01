@@ -215,6 +215,9 @@ class Recorder:
         if self.ring.wall is None:
             LOG.info("skip %s: no audio received yet", kind)
             return
+        if time.time() - self.ring.wall > 5:
+            LOG.info("skip %s: no audio from the ReSpeaker for %d s", kind, time.time() - self.ring.wall)
+            return
         now = time.time()
         while self.clip_times and now - self.clip_times[0] > 3600:
             self.clip_times.popleft()
