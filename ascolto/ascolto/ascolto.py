@@ -50,7 +50,7 @@ def load_options(path="/data/options.json"):
         "respeaker_entity": "assist_satellite.respeaker_salotto_assist_satellite",
         "other_satellites": ["assist_satellite.esp32_s3_box_3_63bb38_assist_satellite"],
         "chi_parla_log": "/share/chi_parla/log.jsonl",
-        "segna_words": ["segna", "segnalo", "non mi hai sentito"],
+        "segna_words": ["segna", "segno", "segnalo", "non mi hai sentito"],
         "shadow_model": "/config/esphome/hey_gervasia_v2/hey_gervasia_v2.json",
         "shadow_cutoff": 0.50,
         "near_min": 0.20,

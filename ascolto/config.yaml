@@ -28,7 +28,7 @@ options:
   other_satellites:
     - assist_satellite.esp32_s3_box_3_63bb38_assist_satellite
   chi_parla_log: /share/chi_parla/log.jsonl
-  segna_words: ["segna", "segnalo", "non mi hai sentito"]
+  segna_words: ["segna", "segno", "segnalo", "non mi hai sentito"]
   shadow_model: /homeassistant/esphome/hey_gervasia_v2/hey_gervasia_v2.json
   shadow_cutoff: 0.5
   near_min: 0.2
