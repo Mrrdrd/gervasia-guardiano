@@ -78,13 +78,15 @@ class Ring:
         if self.head is None:
             self.head = seq
         gap = (seq - self.head) & 0xFFFFFFFF
-        if gap > RATE * 5 and gap < 0x80000000:
-            # long gap (device rebooted or WiFi out): restart counting
+        back = (self.head - seq) & 0xFFFFFFFF
+        if gap >= 0x80000000 and back <= RATE * 5:
+            # slightly late or duplicate packet, drop it
+            return
+        if gap > RATE * 5:
+            # long jump forward or backward (the ReSpeaker restarted and its
+            # counter began again from zero, or WiFi was out): restart counting
             self.head = seq
             gap = 0
-        elif gap >= 0x80000000:
-            # late or duplicate packet, drop it
-            return
         if gap:
             self.lost += gap
             self._write(np.zeros((min(gap, self.size), CH), np.int16))
