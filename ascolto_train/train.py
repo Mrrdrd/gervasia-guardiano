@@ -297,6 +297,18 @@ if not done("augment_data"):
     mark("augment_data")
 
 # ---------------------------------------------------------------- patch (as notebook cell 3)
+# A plain pip install of microWakeWord leaves out its audio subpackage (the notebook used
+# an editable install). Use a source checkout of the same commit instead.
+try:
+    import microwakeword.audio.augmentation  # noqa: F401
+except ModuleNotFoundError:
+    src = "/opt/mww"
+    if not os.path.isdir(src):
+        sh(f"git clone -q https://github.com/kahrendt/microWakeWord {src} && cd {src} && git checkout -q 4665173cd35f1cff9a61e06fc427f124766c488e")
+    sys.path.insert(0, src)
+    os.environ["PYTHONPATH"] = src + os.pathsep + os.environ.get("PYTHONPATH", "")
+    for m in [m for m in sys.modules if m.startswith("microwakeword")]:
+        del sys.modules[m]
 import microwakeword
 
 up = os.path.join(os.path.dirname(microwakeword.__file__), "utils.py")
