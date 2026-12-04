@@ -42,6 +42,10 @@ for v in ("OMP_NUM_THREADS", "TF_NUM_INTRAOP_THREADS", "TF_NUM_INTEROP_THREADS",
     os.environ[v] = str(THREADS)
 SAMPLES = int(opts.get("samples_per_combo", 1200))
 STEPS = int(opts.get("training_steps", 20000))
+# v4b (Dec 3): v4 woke on far too much TV. Leave out the positives cut by guesswork
+# and give the real ReSpeaker negatives more weight.
+SKIP = set(opts.get("skip_labels", ["pos_failed_before_alexa", "pos_near"]))
+REAL_NEG_WEIGHT = float(opts.get("real_neg_weight", 15.0))
 
 CONFIG = {
     "WAKE_WORD_NAME": "hey_gervasia",
@@ -223,7 +227,7 @@ if not done("real"):
             piece, copies, label = cut(a, 4.4, 6.2), 10, "pos_near"
         elif kind in ("near", "shadow") and not says and not risky.search(text):
             piece, copies, label = a, 0, "neg_near"
-        if label is None:
+        if label is None or label in SKIP:
             continue
         stats[label] = stats.get(label, 0) + 1
         name = f"{r['day']}_{r['file'][:-4]}_{label}.wav"
@@ -381,7 +385,7 @@ if not done("train"):
         {"features_dir": "negative_datasets/no_speech", "sampling_weight": 5.0, "penalty_weight": 1.0, "truth": False, "truncation_strategy": "random", "type": "mmap"},
     ]
     if os.path.isdir("real_negative_features"):
-        feats.append({"features_dir": "real_negative_features", "sampling_weight": 5.0, "penalty_weight": 1.0, "truth": False, "truncation_strategy": "random", "type": "mmap"})
+        feats.append({"features_dir": "real_negative_features", "sampling_weight": REAL_NEG_WEIGHT, "penalty_weight": 1.0, "truth": False, "truncation_strategy": "random", "type": "mmap"})
     cfg = {
         "window_step_ms": 10, "train_dir": "trained_models/hey_gervasia", "features": feats,
         "training_steps": [STEPS], "positive_class_weight": [1], "negative_class_weight": [CONFIG["NEGATIVE_CLASS_WEIGHT"]],
