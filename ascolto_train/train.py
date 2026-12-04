@@ -140,7 +140,12 @@ if not done("synthetic"):
     mark("synthetic")
 
 # ---------------------------------------------------------------- 3. real positives and negatives
-RECIPE = json.dumps({"skip": sorted(SKIP), "neg": REAL_NEG_WEIGHT})
+# v4c (Dec 4): the clips were checked one by one with speech recognition and the
+# good ones saved in /share/ascolto/clean (pos = real calls, neg = false wakes).
+CLEAN = "/share/ascolto/clean"
+USE_CLEAN = bool(opts.get("use_clean", True)) and os.path.isdir(f"{CLEAN}/pos")
+RECIPE = json.dumps({"skip": sorted(SKIP), "neg": REAL_NEG_WEIGHT, "clean": USE_CLEAN,
+                     "n_clean": len(glob.glob(f"{CLEAN}/*/*.wav")) if USE_CLEAN else 0})
 old_recipe = open(f"{WORK}/.recipe").read() if os.path.exists(f"{WORK}/.recipe") else None
 if done("real") and old_recipe != RECIPE:
     log("recipe changed, redoing from the real clips:", RECIPE)
@@ -241,6 +246,8 @@ if not done("real"):
             piece, copies, label = a, 0, "neg_near"
         if label is None or label in SKIP:
             continue
+        if USE_CLEAN and label != "neg_near":
+            continue  # calls and false wakes come from the checked clean set below
         stats[label] = stats.get(label, 0) + 1
         name = f"{r['day']}_{r['file'][:-4]}_{label}.wav"
         if heldout(r):
@@ -250,6 +257,22 @@ if not done("real"):
             add_positive(piece, copies, label)
         else:
             write_wav(f"{REALNEG}/{name}", piece)
+    if USE_CLEAN:
+        # group by source clip minute, so near-duplicates of one call stay on the same side
+        for r in csv.DictReader(open(f"{CLEAN}/index.csv")):
+            if r["folder"] not in ("pos", "neg"):
+                continue
+            src = r["source_clip"]
+            key = src.split("/")[0] + src.split("/")[1][:4]
+            label = "clean_" + r["folder"]
+            stats[label] = stats.get(label, 0) + 1
+            a = read_wav(f"{CLEAN}/{r['folder']}/{r['file']}")
+            if int(hashlib.md5(key.encode()).hexdigest(), 16) % 5 == 0:
+                write_wav(f"{HELD}/{r['folder']}/{r['file']}", a)
+            elif r["folder"] == "pos":
+                add_positive(a, 20, label)
+            else:
+                write_wav(f"{REALNEG}/{r['file']}", a)
     log("ascolto clips used", json.dumps(stats), "positive samples now", n,
         "held out", len(os.listdir(f"{HELD}/pos")), "pos", len(os.listdir(f"{HELD}/neg")), "neg")
     open(f"{WORK}/.recipe", "w").write(RECIPE)
