@@ -159,7 +159,8 @@ NOISE = [l.split(",") for l in _lines(f"{CLEAN}/gabe_noise.txt") if l]
 USE_NEAR = bool(opts.get("use_unreviewed_near", False))
 RECIPE = json.dumps({"skip": sorted(SKIP), "neg": REAL_NEG_WEIGHT, "clean": USE_CLEAN, "model": MODEL,
                      "n_clean": len(glob.glob(f"{CLEAN}/*/*.wav")) if USE_CLEAN else 0,
-                     "not_good": len(NOT_GOOD), "near": USE_NEAR, "noise": len(NOISE), "fix": 1})
+                     "not_good": len(NOT_GOOD), "near": USE_NEAR, "noise": len(NOISE), "fix": 1,
+                     "nov": int(sum(os.path.getmtime(p) for p in glob.glob("/share/ascolto/nov_trimmed/*.wav")))})
 old_recipe = open(f"{WORK}/.recipe").read() if os.path.exists(f"{WORK}/.recipe") else None
 if done("real") and old_recipe != RECIPE:
     log("recipe changed, redoing from the real clips:", RECIPE)
