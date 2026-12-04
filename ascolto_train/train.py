@@ -476,16 +476,40 @@ def best(model_json, a):
 
 
 lines = []
+negfiles = sorted(glob.glob(f"{HELD}/neg/*.wav"))
+negscores = {}
 for m in ("v2", "v4"):
     mj = f"{WORK}/hey_gervasia_{m}.json"
     pos = [best(mj, read_wav(p)) for p in sorted(glob.glob(f"{HELD}/pos/*.wav"))]
-    neg = [best(mj, read_wav(p)) for p in sorted(glob.glob(f"{HELD}/neg/*.wav"))]
+    neg = [best(mj, read_wav(p)) for p in negfiles]
+    negscores[m] = neg
     for cut_ in (0.5, 0.6, 0.7, 0.8):
         hit = np.mean([p >= cut_ for p in pos]) * 100 if pos else 0
         fa = sum(p >= cut_ for p in neg)
         lines.append(f"{m} cutoff {cut_}: heard {hit:.0f}% of {len(pos)} held-out real calls, false wakes on {fa} of {len(neg)} held-out TV/chatter clips")
     lines.append(f"{m} median score on real calls {np.median(pos) if pos else 0:.2f}")
 open(f"{OUT}/comparison.txt", "w").write("\n".join(lines) + "\n")
+
+# every held-out "should not wake" clip with both scores, and a folder with the ones
+# the new model wakes on (cutoff 0.5), so they can be played from the HA media browser
+FW = "/share/ascolto/v4c_false_wakes"
+shutil.rmtree(FW, ignore_errors=True)
+os.makedirs(FW)
+texts = {}
+for r in csv.DictReader(open("/share/ascolto/labels.csv")):
+    texts[f"{r['day']}_{r['file'][:6]}"] = r["transcript"] or ""
+with open(f"{OUT}/heldout_neg_scores.csv", "w", newline="") as fh:
+    wr = csv.writer(fh)
+    wr.writerow(["file", "v2", "v4", "transcript"])
+    for p, s2, s4 in zip(negfiles, negscores["v2"], negscores["v4"]):
+        base = os.path.basename(p)[:-4]
+        key = "_".join(base.split("_")[:2])
+        tx = texts.get(key, "")
+        wr.writerow([base, f"{s2:.2f}", f"{s4:.2f}", tx])
+        if s4 >= 0.5:
+            short = re.sub(r"[^\w ]", "", tx)[:50].strip().replace(" ", "_") or "silenzio"
+            shutil.copy(p, f"{FW}/{base[:15]}_v4c{int(s4 * 100):02d}_v2{int(s2 * 100):02d}_{short}.wav")
+log("false wake clips copied to", FW, len(os.listdir(FW)))
 for l in lines:
     log(l)
 log("FINISHED. Model in", OUT)
