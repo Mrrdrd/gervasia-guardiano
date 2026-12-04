@@ -1,0 +1,22 @@
+# Local add-on (Gabe, Dec 3): trains "Ehi Gervasia" v4 on the HP, using the
+# ReSpeaker clips saved by Ascolto plus the family recordings. Runs once, then stops.
+# Nothing is installed on the devices: the model lands in /share/ascolto/train/.
+name: Ascolto Training
+version: "0.1.0"
+slug: ascolto_train
+description: One-off training of the "Ehi Gervasia" wake word on real ReSpeaker audio. Output goes to /share/ascolto/train.
+arch: [amd64]
+init: false
+startup: once
+boot: manual
+map:
+  - share:rw
+  - homeassistant_config:ro
+options:
+  samples_per_combo: 1200
+  training_steps: 20000
+  threads: 4
+schema:
+  samples_per_combo: int(100,5000)
+  training_steps: int(1000,60000)
+  threads: int(1,8)
