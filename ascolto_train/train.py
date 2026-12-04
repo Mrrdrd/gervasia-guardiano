@@ -31,7 +31,7 @@ def log(*a):
 
 def sh(cmd):
     log("$", cmd[:200])
-    r = subprocess.run(cmd, shell=True)
+    r = subprocess.run(["bash", "-o", "pipefail", "-c", cmd])
     if r.returncode:
         raise RuntimeError(f"failed ({r.returncode}): {cmd[:200]}")
 
@@ -136,9 +136,21 @@ if not done("synthetic"):
                 os.rename(f"{tmp}/{f}", f"{GEN}/{idx}.wav")
                 idx += 1
         log("synthetic", name, w, "total", idx)
+    open(f"{WORK}/.n_synthetic", "w").write(str(idx))
     mark("synthetic")
 
 # ---------------------------------------------------------------- 3. real positives and negatives
+RECIPE = json.dumps({"skip": sorted(SKIP), "neg": REAL_NEG_WEIGHT})
+old_recipe = open(f"{WORK}/.recipe").read() if os.path.exists(f"{WORK}/.recipe") else None
+if done("real") and old_recipe != RECIPE:
+    log("recipe changed, redoing from the real clips:", RECIPE)
+    nsyn = int(open(f"{WORK}/.n_synthetic").read()) if os.path.exists(f"{WORK}/.n_synthetic") else 12000
+    for f in os.listdir(GEN):
+        if f.endswith(".wav") and int(f[:-4]) >= nsyn:
+            os.remove(f"{GEN}/{f}")
+    for st in ("real", "features", "train"):
+        if os.path.exists(f"{WORK}/.done_{st}"):
+            os.remove(f"{WORK}/.done_{st}")
 REALNEG = f"{WORK}/real_negatives"
 HELD = f"{WORK}/heldout"
 if not done("real"):
@@ -240,6 +252,7 @@ if not done("real"):
             write_wav(f"{REALNEG}/{name}", piece)
     log("ascolto clips used", json.dumps(stats), "positive samples now", n,
         "held out", len(os.listdir(f"{HELD}/pos")), "pos", len(os.listdir(f"{HELD}/neg")), "neg")
+    open(f"{WORK}/.recipe", "w").write(RECIPE)
     mark("real")
 
 # ---------------------------------------------------------------- 4. augmentation data (as notebook)
@@ -376,6 +389,11 @@ if not done("negatives"):
 
 # ---------------------------------------------------------------- 7. train
 import yaml
+
+try:
+    import tensorboard  # noqa: F401
+except ModuleNotFoundError:
+    sh(f"{sys.executable} -m pip install -q tensorboard")
 
 if not done("train"):
     feats = [
