@@ -144,8 +144,22 @@ if not done("synthetic"):
 # good ones saved in /share/ascolto/clean (pos = real calls, neg = false wakes).
 CLEAN = "/share/ascolto/clean"
 USE_CLEAN = bool(opts.get("use_clean", True)) and os.path.isdir(f"{CLEAN}/pos")
-RECIPE = json.dumps({"skip": sorted(SKIP), "neg": REAL_NEG_WEIGHT, "clean": USE_CLEAN,
-                     "n_clean": len(glob.glob(f"{CLEAN}/*/*.wav")) if USE_CLEAN else 0})
+# v4d (Dec 4 evening): Gabe listened to every clip. Only what he passed is used.
+#   gabe_not_good.txt   clips he rejected (calls and November recordings), never used
+#   gabe_test_calls.txt real calls kept only for testing (file,folder)
+#   gabe_noise.txt      unsure clips he called noise -> "don't wake" examples
+#   neg_v4c/            clips v4c woke on that he confirmed contain no call
+# The ~400 TV/chatter "near" clips nobody listened to are left out (too risky).
+MODEL = "v4d"
+def _lines(p):
+    return [l.strip() for l in open(p)] if os.path.exists(p) else []
+NOT_GOOD = set(l for l in _lines(f"{CLEAN}/gabe_not_good.txt") if l)
+TEST_CALLS = [l.split(",") for l in _lines(f"{CLEAN}/gabe_test_calls.txt") if l]
+NOISE = [l.split(",") for l in _lines(f"{CLEAN}/gabe_noise.txt") if l]
+USE_NEAR = bool(opts.get("use_unreviewed_near", False))
+RECIPE = json.dumps({"skip": sorted(SKIP), "neg": REAL_NEG_WEIGHT, "clean": USE_CLEAN, "model": MODEL,
+                     "n_clean": len(glob.glob(f"{CLEAN}/*/*.wav")) if USE_CLEAN else 0,
+                     "not_good": len(NOT_GOOD), "near": USE_NEAR})
 old_recipe = open(f"{WORK}/.recipe").read() if os.path.exists(f"{WORK}/.recipe") else None
 if done("real") and old_recipe != RECIPE:
     log("recipe changed, redoing from the real clips:", RECIPE)
@@ -177,10 +191,16 @@ if not done("real"):
     raw = f"{WORK}/real_raw"
     shutil.rmtree(raw, ignore_errors=True)
     os.makedirs(raw)
-    for z in glob.glob("/homeassistant/wake_training/ehi_gervasia_*.zip"):
-        zipfile.ZipFile(z).extractall(raw)
-    fam = [p for p in glob.glob(f"{raw}/**/*", recursive=True) if p.lower().endswith((".wav", ".m4a", ".mp3"))]
-    pina = glob.glob("/homeassistant/wake_recordings/9e18ee8aa82ee3847dbdbf593e754f7d/Gervasia/*/*.wav")
+    if os.path.isdir("/share/ascolto/nov_trimmed"):
+        # the same recordings with the start chime cut off (Dec 4)
+        fam = sorted(glob.glob("/share/ascolto/nov_trimmed/*.wav"))
+    else:
+        for z in glob.glob("/homeassistant/wake_training/ehi_gervasia_*.zip"):
+            zipfile.ZipFile(z).extractall(raw)
+        fam = [p for p in glob.glob(f"{raw}/**/*", recursive=True) if p.lower().endswith((".wav", ".m4a", ".mp3"))]
+    fam = [p for p in fam if os.path.basename(p) not in NOT_GOOD]
+    pina = [p for p in glob.glob("/homeassistant/wake_recordings/9e18ee8aa82ee3847dbdbf593e754f7d/Gervasia/*/*.wav")
+            if f"pina-respeaker_{os.path.basename(os.path.dirname(p))}.wav" not in NOT_GOOD]
     for p in fam + pina:
         sh(f"ffmpeg -y -loglevel error -i '{p}' -ac 1 -ar 16000 -af silenceremove=start_periods=1:start_threshold=-45dB:stop_periods=1:stop_threshold=-45dB {WORK}/t.wav")
         add_positive(read_wav(f"{WORK}/t.wav"), CONFIG["REAL_SAMPLE_COPIES"], "family")
@@ -246,7 +266,7 @@ if not done("real"):
             piece, copies, label = a, 0, "neg_near"
         if label is None or label in SKIP:
             continue
-        if USE_CLEAN and label != "neg_near":
+        if USE_CLEAN and (label != "neg_near" or not USE_NEAR):
             continue  # calls and false wakes come from the checked clean set below
         stats[label] = stats.get(label, 0) + 1
         name = f"{r['day']}_{r['file'][:-4]}_{label}.wav"
@@ -262,6 +282,8 @@ if not done("real"):
         for r in csv.DictReader(open(f"{CLEAN}/index.csv")):
             if r["folder"] not in ("pos", "neg"):
                 continue
+            if r["file"] in NOT_GOOD:
+                continue
             src = r["source_clip"]
             key = src.split("/")[0] + src.split("/")[1][:4]
             label = "clean_" + r["folder"]
@@ -273,6 +295,24 @@ if not done("real"):
                 add_positive(a, 20, label)
             else:
                 write_wav(f"{REALNEG}/{r['file']}", a)
+        # extra "don't wake" clips Gabe confirmed by ear: same 1 in 5 kept for testing
+        extra = [(f"{CLEAN}/{fo}/{f}", f) for f, fo in NOISE]
+        extra += [(p, os.path.basename(p)) for p in sorted(glob.glob(f"{CLEAN}/neg_v4c/*.wav"))]
+        for p, f in extra:
+            if not os.path.exists(p):
+                continue
+            stats["gabe_neg"] = stats.get("gabe_neg", 0) + 1
+            a = read_wav(p)
+            if int(hashlib.md5(f[:13].encode()).hexdigest(), 16) % 5 == 0:
+                write_wav(f"{HELD}/neg/{f}", a)
+            else:
+                write_wav(f"{REALNEG}/{f}", a)
+        # real calls Gabe marked as test only
+        for f, fo in TEST_CALLS:
+            p = f"/share/ascolto/{fo}/{f}"
+            if os.path.exists(p):
+                write_wav(f"{HELD}/pos/test_{f}", read_wav(p))
+                stats["test_calls"] = stats.get("test_calls", 0) + 1
     log("ascolto clips used", json.dumps(stats), "positive samples now", n,
         "held out", len(os.listdir(f"{HELD}/pos")), "pos", len(os.listdir(f"{HELD}/neg")), "neg")
     open(f"{WORK}/.recipe", "w").write(RECIPE)
@@ -449,7 +489,10 @@ if not done("train"):
 tfl = [p for p in glob.glob("trained_models/**/*.tflite", recursive=True) if "stream_state_internal_quant" in p]
 if not tfl:
     raise RuntimeError("no streaming quantized tflite produced")
+if os.path.exists(f"{OUT}/hey_gervasia_v4.tflite") and not os.path.exists(f"{OUT}/hey_gervasia_v4c.tflite"):
+    shutil.copy(f"{OUT}/hey_gervasia_v4.tflite", f"{OUT}/hey_gervasia_v4c.tflite")
 shutil.copy(tfl[0], f"{OUT}/hey_gervasia_v4.tflite")
+shutil.copy(tfl[0], f"{OUT}/hey_gervasia_{MODEL}.tflite")
 v2j = json.load(open("/homeassistant/esphome/hey_gervasia_v2/hey_gervasia_v2.json"))
 v2j["model"] = "hey_gervasia_v4.tflite"
 json.dump(v2j, open(f"{OUT}/hey_gervasia_v4.json", "w"), indent=1)
@@ -478,7 +521,12 @@ def best(model_json, a):
 lines = []
 negfiles = sorted(glob.glob(f"{HELD}/neg/*.wav"))
 negscores = {}
-for m in ("v2", "v4"):
+models = ["v2", "v4"]
+if os.path.exists(f"{OUT}/hey_gervasia_v4c.tflite") and MODEL != "v4c":
+    shutil.copy(f"{OUT}/hey_gervasia_v4c.tflite", f"{WORK}/hey_gervasia_v4c.tflite")
+    json.dump(dict(v2j, model="hey_gervasia_v4c.tflite"), open(f"{WORK}/hey_gervasia_v4c.json", "w"))
+    models = ["v2", "v4c", "v4"]
+for m in models:
     mj = f"{WORK}/hey_gervasia_{m}.json"
     pos = [best(mj, read_wav(p)) for p in sorted(glob.glob(f"{HELD}/pos/*.wav"))]
     neg = [best(mj, read_wav(p)) for p in negfiles]
@@ -486,13 +534,13 @@ for m in ("v2", "v4"):
     for cut_ in (0.5, 0.6, 0.7, 0.8):
         hit = np.mean([p >= cut_ for p in pos]) * 100 if pos else 0
         fa = sum(p >= cut_ for p in neg)
-        lines.append(f"{m} cutoff {cut_}: heard {hit:.0f}% of {len(pos)} held-out real calls, false wakes on {fa} of {len(neg)} held-out TV/chatter clips")
-    lines.append(f"{m} median score on real calls {np.median(pos) if pos else 0:.2f}")
+        lines.append(f"{MODEL if m == 'v4' else m} cutoff {cut_}: heard {hit:.0f}% of {len(pos)} held-out real calls, false wakes on {fa} of {len(neg)} held-out TV/chatter clips")
+    lines.append(f"{MODEL if m == 'v4' else m} median score on real calls {np.median(pos) if pos else 0:.2f}")
 open(f"{OUT}/comparison.txt", "w").write("\n".join(lines) + "\n")
 
 # every held-out "should not wake" clip with both scores, and a folder with the ones
 # the new model wakes on (cutoff 0.5), so they can be played from the HA media browser
-FW = "/share/ascolto/v4c_false_wakes"
+FW = f"/share/ascolto/{MODEL}_false_wakes"
 shutil.rmtree(FW, ignore_errors=True)
 os.makedirs(FW)
 texts = {}
@@ -508,7 +556,7 @@ with open(f"{OUT}/heldout_neg_scores.csv", "w", newline="") as fh:
         wr.writerow([base, f"{s2:.2f}", f"{s4:.2f}", tx])
         if s4 >= 0.5:
             short = re.sub(r"[^\w ]", "", tx)[:50].strip().replace(" ", "_") or "silenzio"
-            shutil.copy(p, f"{FW}/{base[:15]}_v4c{int(s4 * 100):02d}_v2{int(s2 * 100):02d}_{short}.wav")
+            shutil.copy(p, f"{FW}/{base[:15]}_{MODEL}{int(s4 * 100):02d}_v2{int(s2 * 100):02d}_{short}.wav")
 log("false wake clips copied to", FW, len(os.listdir(FW)))
 for l in lines:
     log(l)
