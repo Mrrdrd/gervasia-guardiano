@@ -258,20 +258,31 @@ if not done("augment_data"):
                 import librosa
                 data = librosa.resample(data, orig_sr=sr, target_sr=16000)
             scipy.io.wavfile.write(f"mit_rirs/rir_{i}.wav", 16000, (data * 32767).astype(np.int16))
+    # AudioSet moved from tar files to parquet shards (Dec 2026); one shard, about 700 MB
     os.makedirs("audioset", exist_ok=True)
-    sh("wget -q -O audioset/bal_train09.tar https://huggingface.co/datasets/agkphysics/AudioSet/resolve/main/data/bal_train09.tar && cd audioset && tar -xf bal_train09.tar")
+    sh("wget -q -O audioset/bal_train_09.parquet https://huggingface.co/datasets/agkphysics/AudioSet/resolve/main/data/bal_train/09.parquet")
     os.makedirs("audioset_16k", exist_ok=True)
-    for flac in Path("audioset/audio").glob("**/*.flac"):
-        try:
-            data, sr = sf.read(str(flac))
-            if len(data.shape) > 1:
-                data = data[:, 0]
-            if sr != 16000:
-                import librosa
-                data = librosa.resample(data, orig_sr=sr, target_sr=16000)
-            scipy.io.wavfile.write(f"audioset_16k/{flac.stem}.wav", 16000, (data * 32767).astype(np.int16))
-        except Exception:
-            pass
+    import io
+    import pyarrow.parquet as pq
+    pf = pq.ParquetFile("audioset/bal_train_09.parquet")
+    audio_col = [c for c in pf.schema_arrow.names if "audio" in c.lower() or "flac" in c.lower()][0]
+    k = 0
+    for batch in pf.iter_batches(batch_size=64, columns=[audio_col]):
+        for item in batch.column(0).to_pylist():
+            try:
+                raw = item["bytes"] if isinstance(item, dict) else item
+                data, sr = sf.read(io.BytesIO(raw))
+                if len(data.shape) > 1:
+                    data = data[:, 0]
+                if sr != 16000:
+                    import librosa
+                    data = librosa.resample(data, orig_sr=sr, target_sr=16000)
+                scipy.io.wavfile.write(f"audioset_16k/as_{k}.wav", 16000, (data * 32767).astype(np.int16))
+                k += 1
+            except Exception:
+                pass
+    log("audioset clips", k)
+    os.remove("audioset/bal_train_09.parquet")
     os.makedirs("fma", exist_ok=True)
     sh("wget -q -O fma/fma_xs.zip https://huggingface.co/datasets/mchl914/fma_xsmall/resolve/main/fma_xs.zip && cd fma && unzip -q -o fma_xs.zip")
     os.makedirs("fma_16k", exist_ok=True)
