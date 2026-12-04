@@ -159,7 +159,7 @@ NOISE = [l.split(",") for l in _lines(f"{CLEAN}/gabe_noise.txt") if l]
 USE_NEAR = bool(opts.get("use_unreviewed_near", False))
 RECIPE = json.dumps({"skip": sorted(SKIP), "neg": REAL_NEG_WEIGHT, "clean": USE_CLEAN, "model": MODEL,
                      "n_clean": len(glob.glob(f"{CLEAN}/*/*.wav")) if USE_CLEAN else 0,
-                     "not_good": len(NOT_GOOD), "near": USE_NEAR, "noise": len(NOISE), "fix": 1,
+                     "not_good": len(NOT_GOOD), "near": USE_NEAR, "noise": len(NOISE), "fix": 1, "nov_test": 1,
                      "nov": int(sum(os.path.getmtime(p) for p in glob.glob("/share/ascolto/nov_trimmed/*.wav")))})
 old_recipe = open(f"{WORK}/.recipe").read() if os.path.exists(f"{WORK}/.recipe") else None
 if done("real") and old_recipe != RECIPE:
@@ -202,6 +202,15 @@ if not done("real"):
     fam = [p for p in fam if os.path.basename(p) not in NOT_GOOD]
     pina = [p for p in glob.glob("/homeassistant/wake_recordings/9e18ee8aa82ee3847dbdbf593e754f7d/Gervasia/*/*.wav")
             if f"pina-respeaker_{os.path.basename(os.path.dirname(p))}.wav" not in NOT_GOOD]
+    # Gabe (Dec 4): use some of the original recordings, chime included, as a test.
+    # 1 in 5 November recordings is kept out of training and tested in its original form.
+    nov_test = [p for p in fam if "/nov_trimmed/" in p and int(hashlib.md5(os.path.basename(p).encode()).hexdigest(), 16) % 5 == 0]
+    for p in nov_test:
+        orig = glob.glob(f"/share/ascolto/nov_raw/*/{os.path.basename(p)}")
+        if orig:
+            write_wav(f"{HELD}/pos/nov_{os.path.basename(p)}", read_wav(orig[0]))
+    fam = [p for p in fam if p not in nov_test]
+    log("November recordings kept for the test (original, with chime):", len(nov_test))
     for p in fam + pina:
         sh(f"ffmpeg -y -loglevel error -i '{p}' -ac 1 -ar 16000 -af silenceremove=start_periods=1:start_threshold=-45dB:stop_periods=1:stop_threshold=-45dB {WORK}/t.wav")
         add_positive(read_wav(f"{WORK}/t.wav"), CONFIG["REAL_SAMPLE_COPIES"], "family")
