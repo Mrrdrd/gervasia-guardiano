@@ -45,6 +45,59 @@ REPORT_QUIET_S = 30 * 60
 HOLD_LINES = ["Un attimo, controllo.", "Aspetta, do un'occhiata.", "Un secondo, verifico.",
               "Fammi controllare un attimo.", "Dammi un momento, guardo."]
 
+# Conversation with the guardian (0.10.0, Dec 5): the same lines the Lenovo guardian uses
+CONV = "input_boolean.guardiano_conversazione"
+EXPERT = "input_boolean.guardiano_esperto"
+CONV_SILENCE_S = 180
+FILL = ["Fammici pensare un attimo.", "Questo lo devo cercare, un secondo.", "Controllo subito, dammi un attimo.",
+        "Un momento che guardo.", "Bella domanda, ci penso.", "Aspetta che do un'occhiata.",
+        "Frugo nei cassetti, un attimo.", "Accendo i neuroni, un secondo.", "Mmm, sento puzza di indizio.",
+        "Sfoglio i miei appunti.", "Un attimo, sto facendo due più due.", "Faccio una sbirciatina dietro le quinte."]
+FILL_EXPERT = ["Fammi ragionare con calma.", "Mi metto gli occhiali e guardo bene.",
+               "Analizzo con calma, un attimo di pazienza.", "Qui ci vuole un ragionamento serio, dammi qualche secondo.",
+               "Lasciami mettere insieme i pezzi.", "Sto incrociando un po' di indizi.", "Faccio la detective per un momento."]
+HELLO = ["Eccomi. Dimmi pure cosa non va.", "Certo, guardiamoci insieme. Cosa è successo?", "Ci sono. Cosa non ha funzionato?",
+         "Sono tutta orecchi. Cosa combina la casa?", "Eccomi, pronta a indagare. Cos'è successo?"]
+HELLO_Q = ["Vediamo un po'.", "Ci guardo subito.", "Fammi controllare.", "Un attimo che guardo.",
+           "Ricevuto, apro il fascicolo.", "Capito, vado a curiosare."]
+CALL_EXPERT = ["Questo merita un'occhiata più attenta, dammi un minuto.", "Mi serve un minuto per guardarci bene.",
+               "Ci ragiono con calma, un minuto e torno."]
+BYE_SILENCE = ["Va bene, se ti serve sono qui.", "Ok, chiudo il fascicolo. Chiamami se serve."]
+OPENING_NOISE = re.compile(r"\b(gervasia|gervàsia|ehi|hey|alexa|vediamo|insieme|c'è|ce|un|problema|aiuto|aiutami|"
+                           r"guardiano|esperto|parla|con|il|chiama|cosa|successo)\b", re.I)
+
+# Music that stops by itself (0.10.0): restart it, at most twice per track
+MUSIC_PLAYER = "media_player.library_vera"
+MA_CONFIG_ENTRY = "01M62JXG6H8DBV8K9SQCZ9JEGN"
+# Voice broken for everyone (0.10.0): this many requests with no words in 10 minutes, then read the errors
+EMPTY_LIMIT = 3
+EMPTY_WINDOW_S = 600
+CONV_RULES = """
+
+CONVERSATION MODE (you are in it now). Someone asked Gervàsia for help and she opened a conversation with you: both
+voice devices now send every sentence to you, and Gervàsia stays silent. Each user message is one sentence ("frase").
+- Answer every sentence with the tool ask (it speaks and then listens again, no wake word needed). Speak like a person
+  talking, at most three short sentences, no lists. A short "let me think" line is already played before you start:
+  never add your own.
+- When the opening sentence already says the problem, diagnose it right away; never ask them to repeat or explain it.
+  Never ask for details they already gave.
+- Diagnosis: think like an engineer. Gather in as few calls as possible what bears on it (pc_log for anything on the TV
+  PC, get_system_log, get_traces of the script involved, reconstruct of the device involved, get_recent_requests).
+  Name two or three possible causes and check them. Tell the cause in one or two sentences and what shows it. If the
+  evidence does not settle it, say what you know and what you do not. Propose the fix and ask "vuoi che lo faccia?".
+  If it was Gervàsia's own mistake, own it with one short playful line ("Ops, colpa mia, l'ho combinata io. Rimedio subito.").
+- In a conversation you also carry out ordinary house requests yourself.
+- Immediate, reversible fixes after a yes: existing scripts and services, or a PC command with input_text.set_value on
+  input_text.tv_italia_cmd, value "<command>|<unix time in seconds>": "vpn off", "vpn italy", "vpn status", "raiexit",
+  "go", "hide". Anything lasting (a new or changed script): add_todo with the proposal and notify_gabe; say "Ho scritto a
+  Gabe, aspetto il suo via libera."
+- When they say basta, grazie a posto, ok così, or after your goodbye: end_conversation with a short varied goodbye
+  ("Caso chiuso! A dopo.", "Missione compiuta. Chiamami se serve.", "Risolto, torno nel mio angolino.").
+- For a problem you cannot solve after one diagnosis, or when Gabe asks for the expert: call_expert.
+- You are always Gervàsia; never mention a guardian or an expert.
+"""
+STT_BROKEN = re.compile(r"error during stt|insufficient_quota|quota|credit|billing|401|invalid api key|rate limit", re.I)
+
 
 def log(*a):
     print(dt.datetime.now().strftime("%H:%M:%S"), *a, flush=True)
@@ -158,6 +211,21 @@ class Guardian:
         self.users = {}
         self.reported = collections.deque(maxlen=30)   # (time, kind, text) alerts and to-dos already raised
         self.shadow = bool(opts.get("shadow_mode", True))
+        # conversation (0.10.0)
+        self.conv_messages = []
+        self.conv_last = 0.0
+        self.conv_sat = None
+        self.conv_lock = asyncio.Lock()
+        self.fill_at = 0.0
+        # music restart and voice alert (0.10.0)
+        self.music = None
+        self.music_restarts = {}
+        self.empty_runs = collections.deque(maxlen=20)
+        self.last_sat = None
+        # answers of the TV PC to "pclog"
+        self.pc_reply = None
+        self.states_cache = {}
+        self.conv_test = False   # a conversation typed on the test pipeline ("conv: ..."): speech goes to a helper
 
     # ---------- settings ----------
     def settings(self):
@@ -177,9 +245,25 @@ class Guardian:
 
     # ---------- watching ----------
     def on_state(self, event):
-        eid = (event.get("data") or {}).get("entity_id", "")
+        d = event.get("data") or {}
+        eid = d.get("entity_id", "")
         if eid.startswith("assist_satellite."):
             self.hot_until = time.monotonic() + HOT_WINDOW_S
+            return
+        new, old = d.get("new_state") or {}, d.get("old_state") or {}
+        if eid == CONV and new.get("state") != old.get("state"):
+            if new.get("state") == "on":
+                self.conv_last = time.monotonic()
+                asyncio.create_task(self.conv_start())
+            else:
+                self.conv_messages = []
+                log("conversation closed")
+            return
+        if eid == MUSIC_PLAYER:
+            self.on_music(new, old, event.get("context") or new.get("context") or {})
+
+    def on_pc(self, event):
+        self.pc_reply = (time.time(), event.get("data") or {})
 
     async def load_pipelines(self):
         res = await self.ha.call({"type": "assist_pipeline/pipeline/list"})
@@ -204,6 +288,18 @@ class Guardian:
                 self.seen.add(rid)
                 summary = self.summarise(p, run, ev)
                 if summary is None:
+                    continue
+                if summary.get("satellite_id") and not summary["_test"]:
+                    self.last_sat = summary["satellite_id"]
+                if not (summary.get("heard") or "").strip():
+                    codes = [(e or {}).get("code") for e in summary.get("errors") or []]
+                    if not summary["_test"] and not summary["_conv"] and "duplicate_wake_up_detected" not in codes:
+                        self.empty_runs.append(time.time())
+                        asyncio.create_task(self.check_voice_broken())
+                if summary["_conv"]:
+                    if (summary.get("heard") or "").strip():
+                        self.conv_last = time.monotonic()
+                        asyncio.create_task(self.converse(summary))
                     continue
                 self.history.append(summary)
                 asyncio.create_task(self.decide(summary))
@@ -256,7 +352,7 @@ class Guardian:
             "satellite_id": ((rs or {}).get("data") or {}).get("satellite_id")
                             or (self.settings().get("default_satellite") if typed and (is_test or self.test_mode()) else None),
             "conversation_id": ((rs or {}).get("data") or {}).get("conversation_id"),
-            "heard": heard,
+            "heard": heard[5:].strip() if is_test and heard.lower().startswith("conv:") else heard,
             "typed_not_spoken": typed and not (is_test or self.test_mode()),
             "reply": reply,
             "continue_conversation": cont,
@@ -264,12 +360,20 @@ class Guardian:
             "errors": errors,
             "_intent_end_monotonic": time.monotonic(),
             "_test": is_test,
+            "_conv": self.is_conv_pipeline(pipeline) or (is_test and heard.lower().startswith("conv:")),
         }
+
+    @staticmethod
+    def is_conv_pipeline(pipeline):
+        """The "Guardiano" pipeline: while a conversation is open both devices send every sentence there."""
+        return (pipeline.get("name") or "").strip().lower() == "guardiano"
 
     async def watch(self):
         await self.load_pipelines()
         await self.poll_once(first=True)
         await self.ha.subscribe("state_changed", self.on_state)
+        await self.ha.subscribe("guardiano_pc", self.on_pc)
+        asyncio.create_task(self.conv_ticker())
         log("watching %d pipelines, shadow mode %s" % (len(self.pipelines), self.shadow))
         tick = 0
         while True:
@@ -321,9 +425,37 @@ class Guardian:
             {"name": "add_todo", "description": "Add an item to the household fix list.",
              "input_schema": {"type": "object", "properties": {
                  "title": {"type": "string"}, "description": {"type": "string"}}, "required": ["title"]}},
+            {"name": "pc_log", "description": "The TV PC seen from inside: real VPN state and region, the PC's public IP "
+             "(24.193.x.x = home in New York, so no VPN), its open windows and the last n lines (default 12, max 40) of the "
+             "launcher log, where every open, close, VPN change, Netflix page (watch/0 = Netflix refused the title) and error "
+             "of the PC scripts is written. Takes 3 to 10 s: use it only to understand a problem on the TV PC.",
+             "input_schema": {"type": "object", "properties": {"n": {"type": "integer"}}}},
         ]
 
+    def conv_tool_specs(self):
+        """In a conversation: ask (speak and listen again), end the conversation, call the expert."""
+        specs = [t for t in self.tool_specs() if t["name"] != "speak"]
+        specs += [
+            {"name": "ask", "description": "Say one to three short sentences as Gervàsia and then listen again for the "
+             "answer, no wake word needed. Use it for every answer in the conversation.",
+             "input_schema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
+            {"name": "end_conversation", "description": "Say a short goodbye and close the conversation: both devices go "
+             "back to Gervàsia. Use it when the person says basta, grazie a posto, ok così, or after your goodbye.",
+             "input_schema": {"type": "object", "properties": {"goodbye": {"type": "string"}}, "required": ["goodbye"]}},
+        ]
+        if not self.expert_on():
+            specs.append({"name": "call_expert", "description": "For a problem you cannot solve after one diagnosis, or when "
+                          "Gabe asks for the expert: the rest of this conversation is handled by a stronger model. Say "
+                          "nothing about an expert; the add-on tells the person you need a minute.",
+                          "input_schema": {"type": "object", "properties": {"summary": {"type": "string"}},
+                                           "required": ["summary"]}})
+        return specs
+
     async def run_tool(self, name, args, req, acts):
+        if name == "pc_log":
+            return await self.pc_log(int(args.get("n") or 12))
+        if name in ("ask", "end_conversation", "call_expert"):
+            return await self.conv_tool(name, args, req, acts)
         acting = name in ("call_service", "speak", "notify_gabe", "add_todo")
         if req.get("_test") and name == "call_service" and (str(args.get("service", "")).startswith("get_")
                                                            or args.get("service") == "search"):
@@ -545,7 +677,321 @@ class Guardian:
                   if before.get(m) == "off":
                       await self.ha.service("switch", "turn_off", target={"entity_id": m})
 
-      # ---------- deciding ----------
+    # ---------- TV PC ----------
+    async def pc_log(self, n):
+        n = max(3, min(40, n))
+        sent = time.time()
+        await self.ha.service("input_text", "set_value", {"value": "pclog %d|%d" % (n, int(sent))},
+                              {"entity_id": "input_text.tv_italia_cmd"})
+        for _ in range(40):
+            await asyncio.sleep(0.5)
+            if self.pc_reply and self.pc_reply[0] >= sent:
+                d = self.pc_reply[1]
+                lines = " / ".join(x[:115] for x in str(d.get("lines", "")).split("\n"))
+                return short("VPN %s (%s), IP %s | finestre: %s | log: %s" % (
+                    d.get("vpn"), d.get("region"), d.get("ip"), str(d.get("windows", ""))[:160], lines), 1500)
+        return "PC: nessuna risposta in 20 s (PC spento o launcher fermo)"
+
+    # ---------- music that stops by itself ----------
+    def on_music(self, new, old, ctx):
+        a = new.get("attributes") or {}
+        if new.get("state") == "playing":
+            pu = a.get("media_position_updated_at")
+            try:
+                at = dt.datetime.fromisoformat(pu).timestamp() if pu else time.time()
+            except Exception:
+                at = time.time()
+            self.music = {"title": a.get("media_title"), "artist": a.get("media_artist"),
+                          "content_id": a.get("media_content_id"), "duration": a.get("media_duration"),
+                          "position": a.get("media_position"), "at": at}
+            return
+        if old.get("state") != "playing" or not self.music:
+            return
+        m, self.music = self.music, None
+        pos = (m["position"] + time.time() - m["at"]) if m.get("position") is not None else None
+        near_end = bool(pos and m.get("duration") and m["duration"] - pos < 15)
+        # stopped by a person, an automation or a script: theirs, leave it
+        caused = bool(ctx.get("user_id") or ctx.get("parent_id"))
+        log("music stopped: %r near_end=%s caused=%s" % (m.get("title"), near_end, caused))
+        if near_end or caused or not m.get("content_id"):
+            return
+        asyncio.create_task(self.restart_music(m, pos))
+
+    async def restart_music(self, m, pos):
+        await asyncio.sleep(3)
+        # someone asked to stop in the last 20 s: leave it
+        for r in list(self.history)[-3:]:
+            if time.monotonic() - r.get("_intent_end_monotonic", 0) < 25 and re.search(
+                    r"ferma|stop|pausa|basta|spegni|zitt|silenzio|pause", r.get("heard") or "", re.I):
+                log("music restart skipped: someone asked to stop")
+                return
+        st = await self.ha.state(MUSIC_PLAYER) or {}
+        if st.get("state") == "playing":
+            return
+        key = m["content_id"]
+        n = self.music_restarts.get(key, 0)
+        if n >= 2:
+            log("music restart skipped: already restarted twice")
+            return
+        self.music_restarts[key] = n + 1
+        act = {"music_restart": m.get("title"), "position": pos and round(pos)}
+        if self.shadow:
+            log("OMBRA would restart music", act)
+            self.write_log({"kind": "music_restart", "shadow": True, **act})
+            return
+        try:
+            await self.ha.service("music_assistant", "play_media",
+                                  {"media_id": key, "enqueue": "replace"}, {"entity_id": MUSIC_PLAYER})
+        except Exception as e:
+            log("play_media failed, searching", e)
+            try:
+                res = await self.ha.call({"type": "execute_script", "sequence": [
+                    {"action": "music_assistant.search", "data": {"config_entry_id": MA_CONFIG_ENTRY,
+                     "name": m.get("title") or "", "artist": m.get("artist") or "", "limit": 1},
+                     "response_variable": "r"}, {"stop": "", "response_variable": "r"}]})
+                tracks = ((res or {}).get("response") or {}).get("tracks") or []
+                if not tracks:
+                    return
+                await self.ha.service("music_assistant", "play_media",
+                                      {"media_id": tracks[0]["uri"], "enqueue": "replace"}, {"entity_id": MUSIC_PLAYER})
+            except Exception as e2:
+                log("music restart failed", e2)
+                return
+        if pos and pos > 5:
+            await asyncio.sleep(3)
+            try:
+                await self.ha.service("media_player", "media_seek", {"seek_position": max(0, pos - 3)},
+                                      {"entity_id": MUSIC_PLAYER})
+            except Exception as e:
+                log("seek failed", e)
+        self.write_log({"kind": "music_restart", **act})
+        log("music restarted", act)
+
+    # ---------- voice broken for everyone ----------
+    async def check_voice_broken(self):
+        now = time.time()
+        recent = [t for t in self.empty_runs if now - t < EMPTY_WINDOW_S]
+        if len(recent) < EMPTY_LIMIT:
+            return
+        if any(k == "voce_rotta" and now - t < REPORT_QUIET_S for t, k, x in self.reported):
+            return
+        try:
+            res = await self.ha.call({"type": "system_log/list"})
+        except Exception:
+            return
+        bad = [r for r in res if now - float(r.get("timestamp") or 0) < 900 and STT_BROKEN.search(
+            " ".join(r.get("message") or []) + " " + str(r.get("name")))]
+        if not bad:
+            return   # wake words on TV or talk, nothing broken
+        cause = short(" ".join(bad[0].get("message") or []), 160)
+        self.reported.append((now, "voce_rotta", cause))
+        text = "La voce non funziona: %d richieste senza parole in 10 minuti. Errore: %s" % (len(recent), cause)
+        log("voice broken:", text)
+        if self.shadow:
+            self.write_log({"kind": "voice_broken", "shadow": True, "text": text})
+            return
+        try:
+            d, s = self.opts.get("notify_service", "").split(".", 1)
+            await self.ha.service(d, s, {"message": text, "title": "Guardiano"})
+            await self.ha.service("todo", "add_item", {"item": "Voce rotta: richieste senza parole",
+                                                     "description": text}, {"entity_id": self.settings().get("todo_list", "")})
+        except Exception as e:
+            log("voice alert failed", e)
+        self.write_log({"kind": "voice_broken", "text": text})
+
+    def write_log(self, entry):
+        try:
+            os.makedirs(os.path.dirname(self.opts["log_file"]), exist_ok=True)
+            with open(self.opts["log_file"], "a", encoding="utf-8") as f:
+                f.write(json.dumps({"at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), **entry},
+                                   ensure_ascii=False, default=str) + "\n")
+        except Exception as e:
+            log("log write failed", e)
+
+    # ---------- conversation with the guardian ----------
+    def expert_on(self):
+        return self.states_cache.get(EXPERT) == "on"
+
+    async def refresh_expert(self):
+        if self.conv_test:
+            return
+        st = await self.ha.state(EXPERT) or {}
+        self.states_cache[EXPERT] = st.get("state")
+
+    def conv_sat_id(self):
+        return self.conv_sat or self.last_sat or self.settings().get("default_satellite")
+
+    async def test_say(self, text):
+        await self.ha.service("input_text", "set_value",
+                              {"value": (dt.datetime.now().strftime("%H:%M:%S ") + text)[:255]},
+                              {"entity_id": "input_text.guardiano_test_nuovo"})
+        log("TEST said:", text)
+
+    async def ask(self, text):
+        """Speak as Gervàsia and listen again for the answer, no wake word."""
+        self.spoken.append((time.time(), text))
+        self.conv_last = time.monotonic()
+        if self.conv_test:
+            await self.test_say("[ascolta] " + text)
+            return "detto (test), ora ascolta"
+        if self.shadow:
+            log("OMBRA would ask:", text)
+            return "MODALITÀ OMBRA: non detto. Continua come se fosse stato detto."
+        await self.ha.service("assist_satellite", "start_conversation", {"start_message": text, "preannounce": False},
+                              {"entity_id": self.conv_sat_id()})
+        return "detto, ora ascolta"
+
+    async def say_plain(self, text):
+        """Speak without listening again (fillers, goodbyes)."""
+        if self.conv_test:
+            await self.test_say(text)
+            return
+        if self.shadow:
+            log("OMBRA would say:", text)
+            return
+        fake = {"satellite_id": self.conv_sat_id(), "reply": "", "_intent_end_monotonic": time.monotonic() - 60}
+        await self.speak(text, fake)
+
+    async def end_conv(self):
+        self.conv_messages = []
+        if self.conv_test:
+            await self.test_say("[conversazione chiusa]")
+            self.conv_test = False
+            return
+        if self.shadow:
+            log("OMBRA would close the conversation")
+            return
+        await self.ha.service("script", "turn_on", {"variables": {"fine": True}},
+                              {"entity_id": "script.guardiano_conversazione"})
+
+    async def opening_question(self):
+        """The sentence that opened the conversation, if it says more than "vediamo insieme"."""
+        for r in reversed(list(self.history)):
+            if time.monotonic() - r.get("_intent_end_monotonic", 0) > 60:
+                break
+            t = r.get("heard") or ""
+            bare = OPENING_NOISE.sub(" ", re.sub(r"[^\w' ]", " ", t.lower())).strip()
+            return t if len(bare) >= 8 else ""
+        return ""
+
+    async def conv_start(self):
+        await asyncio.sleep(1.5)   # the script sets the expert switch just before the conversation switch
+        await self.refresh_expert()
+        self.conv_sat = self.last_sat
+        self.conv_messages = []
+        self.conv_test = False
+        q = await self.opening_question()
+        log("conversation opened, expert=%s, question=%r" % (self.expert_on(), q))
+        if self.expert_on():
+            await self.say_plain(random.choice(CALL_EXPERT))
+        if q:
+            if not self.expert_on():
+                await self.say_plain(random.choice(HELLO_Q))
+            await self.converse({"heard": q, "satellite_id": self.conv_sat, "_opening": True,
+                                 "_intent_end_monotonic": time.monotonic(), "_test": False, "_conv": True})
+        elif not self.expert_on():
+            await self.ask(random.choice(HELLO))
+
+    async def conv_ticker(self):
+        while True:
+            await asyncio.sleep(15)
+            try:
+                st = await self.ha.state(CONV) or {}
+                if st.get("state") == "on" and self.conv_last and time.monotonic() - self.conv_last > CONV_SILENCE_S:
+                    log("conversation silent for 3 minutes: closing")
+                    self.conv_last = time.monotonic()
+                    await self.say_plain(random.choice(BYE_SILENCE))
+                    await self.end_conv()
+            except Exception as e:
+                log("conv ticker error", e)
+
+    async def conv_tool(self, name, args, req, acts):
+        if name == "ask":
+            out = await self.ask(args.get("text", ""))
+            acts.append({"did" if not self.shadow else "would": "ask", "args": args})
+            return out
+        if name == "end_conversation":
+            await self.say_plain(args.get("goodbye") or "Caso chiuso! A dopo.")
+            await self.end_conv()
+            acts.append({"did" if not self.shadow else "would": "end_conversation", "args": args})
+            return "conversazione chiusa"
+        if name == "call_expert":
+            if not self.shadow and not self.conv_test:
+                await self.ha.service("input_boolean", "turn_on", target={"entity_id": EXPERT})
+            self.states_cache[EXPERT] = "on"
+            await self.say_plain(random.choice(CALL_EXPERT))
+            acts.append({"did" if not self.shadow else "would": "call_expert", "args": args})
+            return "esperto attivo: continua tu con più calma, ora ragioni come il modello esperto."
+        return "strumento sconosciuto"
+
+    async def converse(self, req):
+        """One sentence said to the guardian in a conversation: think, act, answer with ask."""
+        async with self.conv_lock:
+            t0 = time.monotonic()
+            if req.get("_test") and not self.conv_test:
+                self.conv_messages = []
+            self.conv_test = bool(req.get("_test"))
+            await self.refresh_expert()
+            if not req.get("_opening") and time.monotonic() - self.fill_at > 4:
+                self.fill_at = time.monotonic()
+                asyncio.create_task(self.say_plain(random.choice(FILL_EXPERT if self.expert_on() else FILL)))
+            system = self.instructions() + CONV_RULES
+            if self.shadow and not self.conv_test:
+                system += ("\n\nMODALITÀ OMBRA ATTIVA: le azioni non vengono eseguite, vengono solo registrate. "
+                           "Comportati esattamente come faresti davvero.")
+            now = dt.datetime.now().astimezone().strftime("%A %d %B %Y, %H:%M:%S %Z")
+            chi = ((await self.ha.state("input_text.chi_parla")) or {}).get("state", "")
+            turn = {"ora": now, "frase": req.get("heard"), "chi_parla": chi,
+                    "richieste_precedenti": [{k: v for k, v in r.items() if not k.startswith("_")}
+                                             for r in list(self.history)[-6:]]}
+            if req.get("_opening"):
+                turn["nota"] = "Questa è la frase che ha aperto la conversazione: dice già il problema, rispondi direttamente."
+            if not self.conv_messages:
+                turn["contesto_casa"] = await self.prefetch()
+            self.conv_messages.append({"role": "user", "content": json.dumps(turn, ensure_ascii=False, default=str)})
+            acts, steps, final = [], [], ""
+            model = self.opts.get("expert_model", "claude-opus-5-5") if self.expert_on() else self.opts.get("model", "claude-sonnet-5-5")
+            try:
+                for _ in range(MAX_TOOL_TURNS):
+                    tm = time.monotonic()
+                    resp = await self.claude.messages.create(
+                        model=model, max_tokens=1500,
+                        system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                        tools=self.conv_tool_specs(), messages=self.conv_messages)
+                    steps.append(["modello " + model, round(time.monotonic() - tm, 1)])
+                    self.conv_messages.append({"role": "assistant", "content": resp.content})
+                    uses = [b for b in resp.content if b.type == "tool_use"]
+                    final = " ".join(b.text for b in resp.content if b.type == "text").strip()
+                    if not uses:
+                        break
+                    results = []
+                    done = False
+                    for u in uses:
+                        out = await self.run_tool(u.name, u.input or {}, req, acts)
+                        steps.append(["tool " + u.name, round(time.monotonic() - tm, 1)])
+                        results.append({"type": "tool_result", "tool_use_id": u.id, "content": out})
+                        if u.name in ("ask", "end_conversation"):
+                            done = True
+                        if u.name == "call_expert":
+                            model = self.opts.get("expert_model", "claude-opus-5-5")
+                    self.conv_messages.append({"role": "user", "content": results})
+                    if done:
+                        break
+            except Exception as e:
+                final = "errore del guardiano: %s" % e
+                traceback.print_exc()
+            if not any(a.get("args") and ("ask" in (a.get("did"), a.get("would")) or "end_conversation" in (a.get("did"), a.get("would"))) for a in acts):
+                # the model never answered aloud: never leave the person waiting in silence
+                await self.ask(final[:300] if final else "Scusa, puoi ripetere?")
+            self.conv_messages = self.conv_messages[-30:]
+            while self.conv_messages and self.conv_messages[0]["role"] != "user":
+                self.conv_messages.pop(0)
+            secs = round(time.monotonic() - t0, 1)
+            log("conversation turn %.1fs heard=%r actions=%s" % (secs, req.get("heard"), acts))
+            self.write_log({"kind": "conversation", "secs": secs, "shadow": self.shadow, "model": model, "steps": steps,
+                            "heard": req.get("heard"), "actions": acts, "verdict": final})
+
+    # ---------- deciding ----------
     async def prefetch(self):
         """House context handed to the model up front, so it needs fewer tool turns."""
         cfg = self.settings()
