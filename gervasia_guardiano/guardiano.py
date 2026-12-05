@@ -854,6 +854,7 @@ class Guardian:
 
     async def end_conv(self):
         self.conv_messages = []
+        self.states_cache[EXPERT] = None
         if self.conv_test:
             await self.test_say("[conversazione chiusa]")
             self.conv_test = False
@@ -966,6 +967,15 @@ class Guardian:
                 turn["contesto_casa"] = await self.prefetch()
             self.conv_messages.append({"role": "user", "content": json.dumps(turn, ensure_ascii=False, default=str)})
             acts, steps, final = [], [], ""
+            if not self.expert_on() and re.search(r"\besper", req.get("heard") or "", re.I):
+                # asked for the expert by name: no need for the model to decide it
+                if not self.shadow and not self.conv_test:
+                    await self.ha.service("input_boolean", "turn_on", target={"entity_id": EXPERT})
+                self.states_cache[EXPERT] = "on"
+                if self.conv_messages:
+                    tr = self.conv_transcript()
+                    self.conv_messages = [{"role": "user", "content": json.dumps(
+                        {**turn, "conversazione_finora": tr}, ensure_ascii=False, default=str)}]
             model = self.opts.get("expert_model", "claude-opus-5-5") if self.expert_on() else self.opts.get("model", "claude-sonnet-5-5")
             try:
                 for _ in range(MAX_TOOL_TURNS):
