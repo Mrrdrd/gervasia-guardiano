@@ -1014,7 +1014,8 @@ class Guardian:
                     self.conv_messages = []
                     await self.ask("Scusa, mi sono incartata un attimo. Puoi ripetermelo?")
             self.conv_messages = self.conv_messages[-30:]
-            while self.conv_messages and self.conv_messages[0]["role"] != "user":
+            while self.conv_messages and not (self.conv_messages[0]["role"] == "user"
+                                              and isinstance(self.conv_messages[0]["content"], str)):
                 self.conv_messages.pop(0)
             secs = round(time.monotonic() - t0, 1)
             log("conversation turn %.1fs heard=%r actions=%s" % (secs, req.get("heard"), acts))
