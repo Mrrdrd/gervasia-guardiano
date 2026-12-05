@@ -905,6 +905,22 @@ class Guardian:
             except Exception as e:
                 log("conv ticker error", e)
 
+    def conv_transcript(self):
+        """The conversation so far as plain lines: what the person said and what Gervàsia answered."""
+        out = []
+        for m in self.conv_messages:
+            c = m.get("content")
+            if m["role"] == "user" and isinstance(c, str):
+                try:
+                    out.append("Persona: %s" % json.loads(c).get("frase"))
+                except Exception:
+                    pass
+            elif m["role"] == "assistant":
+                for b in c or []:
+                    if getattr(b, "type", "") == "tool_use" and b.name == "ask":
+                        out.append("Gervàsia: %s" % (b.input or {}).get("text"))
+        return out[-20:]
+
     async def conv_tool(self, name, args, req, acts):
         if name == "ask":
             out = await self.ask(args.get("text", ""))
@@ -966,6 +982,7 @@ class Guardian:
                         break
                     results = []
                     done = False
+                    switch = None
                     for u in uses:
                         out = await self.run_tool(u.name, u.input or {}, req, acts)
                         steps.append(["tool " + u.name, round(time.monotonic() - tm, 1)])
@@ -973,7 +990,16 @@ class Guardian:
                         if u.name in ("ask", "end_conversation"):
                             done = True
                         if u.name == "call_expert":
-                            model = self.opts.get("expert_model", "claude-opus-5-5")
+                            switch = (u.input or {}).get("summary", "")
+                    if switch is not None and not done:
+                        # a different model cannot continue the other model's turns (thinking blocks are bound to it):
+                        # hand it the conversation as plain text instead
+                        model = self.opts.get("expert_model", "claude-opus-5-5")
+                        self.conv_messages = [{"role": "user", "content": json.dumps({
+                            **turn, "conversazione_finora": self.conv_transcript(),
+                            "nota": "Sei la versione più attenta: rispondi tu a questa frase. Sintesi di chi ti ha passato "
+                                    "la conversazione: " + switch}, ensure_ascii=False, default=str)}]
+                        continue
                     self.conv_messages.append({"role": "user", "content": results})
                     if done:
                         break
@@ -981,8 +1007,12 @@ class Guardian:
                 final = "errore del guardiano: %s" % e
                 traceback.print_exc()
             if not any(a.get("args") and ("ask" in (a.get("did"), a.get("would")) or "end_conversation" in (a.get("did"), a.get("would"))) for a in acts):
-                # the model never answered aloud: never leave the person waiting in silence
-                await self.ask(final[:300] if final else "Scusa, puoi ripetere?")
+                # the model never answered aloud: never leave the person waiting in silence, never read an error aloud
+                if final and not final.startswith("errore"):
+                    await self.ask(final[:300])
+                else:
+                    self.conv_messages = []
+                    await self.ask("Scusa, mi sono incartata un attimo. Puoi ripetermelo?")
             self.conv_messages = self.conv_messages[-30:]
             while self.conv_messages and self.conv_messages[0]["role"] != "user":
                 self.conv_messages.pop(0)
