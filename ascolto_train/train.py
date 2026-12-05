@@ -150,13 +150,22 @@ USE_CLEAN = bool(opts.get("use_clean", True)) and os.path.isdir(f"{CLEAN}/pos")
 #   gabe_noise.txt      unsure clips he called noise -> "don't wake" examples
 #   neg_v4c/            clips v4c woke on that he confirmed contain no call
 # The ~400 TV/chatter "near" clips nobody listened to are left out (too risky).
-MODEL = "v4d"
+MODEL = "v4e"
 def _lines(p):
     return [l.strip() for l in open(p)] if os.path.exists(p) else []
 NOT_GOOD = set(l for l in _lines(f"{CLEAN}/gabe_not_good.txt") if l)
 TEST_CALLS = [l.split(",") for l in _lines(f"{CLEAN}/gabe_test_calls.txt") if l]
 NOISE = [l.split(",") for l in _lines(f"{CLEAN}/gabe_noise.txt") if l]
-USE_NEAR = bool(opts.get("use_unreviewed_near", False))
+# v4e (Dec 4, 19:53): Gabe asked to put the ~400 TV/chatter clips back as "don't wake" examples
+USE_NEAR = bool(opts.get("use_unreviewed_near", True))
+# clips already used elsewhere (checked clean set, v4c false wakes incl. test call 167) are not reused
+USED_ELSEWHERE = set()
+if os.path.exists(f"{CLEAN}/index.csv"):
+    for _r in csv.DictReader(open(f"{CLEAN}/index.csv")):
+        _d, _f = _r["source_clip"].split("/")
+        USED_ELSEWHERE.add(f"{_d}_{_f[:6]}")
+for _p in glob.glob("/share/ascolto/v4c_false_wakes/*.wav"):
+    USED_ELSEWHERE.add(os.path.basename(_p)[:15])
 RECIPE = json.dumps({"skip": sorted(SKIP), "neg": REAL_NEG_WEIGHT, "clean": USE_CLEAN, "model": MODEL,
                      "n_clean": len(glob.glob(f"{CLEAN}/*/*.wav")) if USE_CLEAN else 0,
                      "not_good": len(NOT_GOOD), "near": USE_NEAR, "noise": len(NOISE), "fix": 1, "nov_test": 1,
@@ -277,6 +286,8 @@ if not done("real"):
         if label is None or label in SKIP:
             continue
         if USE_CLEAN and (label != "neg_near" or not USE_NEAR):
+            continue
+        if USE_CLEAN and f"{r['day']}_{r['file'][:6]}" in USED_ELSEWHERE:
             continue  # calls and false wakes come from the checked clean set below
         stats[label] = stats.get(label, 0) + 1
         name = f"{r['day']}_{r['file'][:-4]}_{label}.wav"
