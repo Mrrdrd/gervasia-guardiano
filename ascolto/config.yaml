@@ -1,8 +1,8 @@
 # Local add-on (Gabe, Nov 29), lives in /addons/ascolto on the HP.
 name: Ascolto
-version: "0.1.1"
+version: "0.2.0"
 slug: ascolto
-description: Keeps the last minutes of ReSpeaker audio in memory and saves clips around wake words, misses and near misses, for retraining "Ehi Gervàsia".
+description: Keeps the last minutes of ReSpeaker and BOX-3 audio in memory and saves clips around wake words, misses and near misses, for retraining "Ehi Gervàsia".
 arch: [amd64]
 init: false
 startup: application

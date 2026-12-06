@@ -63,17 +63,18 @@ def load_options(path="/data/options.json"):
 
 
 class Ring:
-    """Last N minutes of stereo audio, indexed by the device frame counter."""
+    """Last N minutes of audio, indexed by the device frame counter."""
 
-    def __init__(self, minutes):
+    def __init__(self, minutes, ch=CH):
+        self.ch = ch
         self.size = int(minutes * 60 * RATE)
-        self.buf = np.zeros((self.size, CH), dtype=np.int16)
+        self.buf = np.zeros((self.size, ch), dtype=np.int16)
         self.head = None      # device frame number of the next sample to write
         self.lost = 0
         self.wall = None      # wall clock time of frame `head`
 
     def push(self, seq, pcm):
-        frames = pcm.reshape(-1, CH)
+        frames = pcm.reshape(-1, self.ch)
         n = len(frames)
         if self.head is None:
             self.head = seq
@@ -89,7 +90,7 @@ class Ring:
             gap = 0
         if gap:
             self.lost += gap
-            self._write(np.zeros((min(gap, self.size), CH), np.int16))
+            self._write(np.zeros((min(gap, self.size), self.ch), np.int16))
         self._write(frames)
         self.wall = time.time()
 
@@ -108,7 +109,7 @@ class Ring:
     def last(self, seconds):
         """Return the last `seconds` of audio (or less if not yet filled)."""
         if self.head is None:
-            return np.zeros((0, CH), np.int16)
+            return np.zeros((0, self.ch), np.int16)
         n = min(int(seconds * RATE), self.size)
         i = self.head % self.size
         if n <= i:
@@ -120,6 +121,9 @@ class Recorder:
     def __init__(self, opts):
         self.o = opts
         self.ring = Ring(opts["buffer_minutes"])
+        # BOX-3 microphone (Gabe, Dec 6): mono, packets tagged "GVB1"
+        self.box_ring = Ring(opts["buffer_minutes"], ch=1)
+        self.box_packets = 0
         self.clip_times = collections.deque()
         self.respeaker_state = "idle"
         self.last_respeaker_wake = 0.0
@@ -170,6 +174,12 @@ class Recorder:
 
     # ---------- audio in ----------
     def on_packet(self, data):
+        if len(data) >= 10 and data[:4] == b"GVB1":
+            seq = struct.unpack("<I", data[4:8])[0]
+            pcm = np.frombuffer(data[8:8 + ((len(data) - 8) // 2) * 2], dtype="<i2")
+            self.box_ring.push(seq, pcm)
+            self.box_packets += 1
+            return
         if len(data) < 12 or data[:4] != b"GVA1":
             return
         seq = struct.unpack("<I", data[4:8])[0]
@@ -214,6 +224,7 @@ class Recorder:
                 self.save(kind, t_event, before, after, extra)
 
     def save(self, kind, t_event, before, after, extra):
+        self._save_box(kind, t_event, before, after, extra)
         if self.ring.wall is None:
             LOG.info("skip %s: no audio received yet", kind)
             return
@@ -257,6 +268,41 @@ class Recorder:
                          round(len(audio) / RATE, 2), before, json.dumps(extra), ""])
         LOG.info("saved %s (%.1f s) %s", path, len(audio) / RATE, extra)
 
+    def _save_box(self, kind, t_event, before, after, extra):
+        """Same moment, from the BOX microphone: <time>_<kind>_box.wav (mono)."""
+        try:
+            r = self.box_ring
+            if r.wall is None or time.time() - r.wall > 5:
+                return
+            extra_tail = max(0.0, r.wall - (t_event + after))
+            audio = r.last(before + after + extra_tail)
+            cut = int(extra_tail * RATE)
+            if cut:
+                audio = audio[:-cut]
+            if len(audio) == 0:
+                return
+            day = dt.datetime.fromtimestamp(t_event).strftime("%Y%m%d")
+            stamp = dt.datetime.fromtimestamp(t_event).strftime("%H%M%S")
+            folder = os.path.join(self.o["out_dir"], day)
+            os.makedirs(folder, exist_ok=True)
+            name = f"{stamp}_{kind}_box.wav"
+            with wave.open(os.path.join(folder, name), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(RATE)
+                w.writeframes(audio.astype("<i2").tobytes())
+            idx = os.path.join(folder, "index.csv")
+            new = not os.path.exists(idx)
+            with open(idx, "a", newline="") as f:
+                wr = csv.writer(f)
+                if new:
+                    wr.writerow(["file", "kind", "time", "seconds", "event_at_s", "extra", "label"])
+                wr.writerow([name, kind + "_box", dt.datetime.fromtimestamp(t_event).isoformat(timespec="seconds"),
+                             round(len(audio) / RATE, 2), before, json.dumps(extra), ""])
+            LOG.info("saved %s (%.1f s, box)", name, len(audio) / RATE)
+        except Exception as e:
+            LOG.warning("box clip: %s", e)
+
     async def cleanup(self):
         while True:
             try:
@@ -273,7 +319,8 @@ class Recorder:
     async def status(self):
         while True:
             await asyncio.sleep(300)
-            LOG.info("packets %d, frames lost %d, pending %d", self.packets, self.ring.lost, len(self.pending))
+            LOG.info("packets %d, frames lost %d, pending %d, box packets %d, box frames lost %d",
+                     self.packets, self.ring.lost, len(self.pending), self.box_packets, self.box_ring.lost)
 
 
 class Udp(asyncio.DatagramProtocol):
