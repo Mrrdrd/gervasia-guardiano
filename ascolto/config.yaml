@@ -1,6 +1,6 @@
 # Local add-on (Gabe, Nov 29), lives in /addons/ascolto on the HP.
 name: Ascolto
-version: "0.2.0"
+version: "0.2.1"
 slug: ascolto
 description: Keeps the last minutes of ReSpeaker and BOX-3 audio in memory and saves clips around wake words, misses and near misses, for retraining "Ehi Gervàsia".
 arch: [amd64]
@@ -19,7 +19,8 @@ options:
   udp_port: 5055
   buffer_minutes: 20
   out_dir: /share/ascolto
-  keep_days: 14
+  keep_days: 365
+  warn_days: 14
   max_clips_per_hour: 60
   wake_before_s: 20
   wake_after_s: 4
@@ -37,7 +38,8 @@ schema:
   udp_port: port
   buffer_minutes: int(1,60)
   out_dir: str
-  keep_days: int(1,90)
+  keep_days: int(1,3650)
+  warn_days: int(1,90)
   max_clips_per_hour: int(1,600)
   wake_before_s: int(1,60)
   wake_after_s: int(0,30)

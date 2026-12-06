@@ -42,7 +42,8 @@ def load_options(path="/data/options.json"):
         "udp_port": 5055,
         "buffer_minutes": 20,
         "out_dir": "/share/ascolto",
-        "keep_days": 14,
+        "keep_days": 365,
+        "warn_days": 14,
         "max_clips_per_hour": 60,
         "wake_before_s": 8,
         "wake_after_s": 4,
@@ -304,12 +305,45 @@ class Recorder:
             LOG.warning("box clip: %s", e)
 
     async def cleanup(self):
+        """Delete day folders older than keep_days. Gabe, Dec 6: keep a year, and
+        warn him (phone + HA notification) warn_days before a folder is deleted."""
+        warned_path = os.path.join(self.o["out_dir"], ".warned.json")
         while True:
             try:
-                limit = (dt.date.today() - dt.timedelta(days=self.o["keep_days"])).strftime("%Y%m%d")
+                today = dt.date.today()
+                limit = (today - dt.timedelta(days=self.o["keep_days"])).strftime("%Y%m%d")
+                warn = (today - dt.timedelta(days=self.o["keep_days"] - self.o["warn_days"])).strftime("%Y%m%d")
+                try:
+                    warned = dict(json.load(open(warned_path)))  # day folder -> date warned
+                except Exception:
+                    warned = {}
+                stamp = today.isoformat()
+
+                def mark(ds):
+                    for d in ds:
+                        warned[d] = stamp
+                    json.dump(warned, open(warned_path, "w"))
                 if os.path.isdir(self.o["out_dir"]):
-                    for d in os.listdir(self.o["out_dir"]):
-                        if d.isdigit() and len(d) == 8 and d < limit:
+                    days = sorted(d for d in os.listdir(self.o["out_dir"]) if d.isdigit() and len(d) == 8)
+                    soon = [d for d in days if limit <= d < warn and d not in warned]
+                    if soon:
+                        msg = ("Ascolto: le registrazioni dei giorni %s saranno cancellate tra circa %d giorni "
+                               "(si tengono %d giorni). Se servono, spostale da /share/ascolto."
+                               % (", ".join(soon), self.o["warn_days"], self.o["keep_days"]))
+                        if await notify(msg):
+                            mark(soon)
+                    for d in days:
+                        if d < limit:
+                            if d not in warned:
+                                # never delete without a warning first
+                                if await notify("Ascolto: le registrazioni del %s stanno per essere cancellate "
+                                                "(piu vecchie di %d giorni). Verranno cancellate tra %d giorni."
+                                                % (d, self.o["keep_days"], self.o["warn_days"])):
+                                    mark([d])
+                                continue
+                            # and only warn_days after that warning
+                            if (today - dt.date.fromisoformat(warned[d])).days < self.o["warn_days"]:
+                                continue
                             shutil.rmtree(os.path.join(self.o["out_dir"], d), ignore_errors=True)
                             LOG.info("removed old day %s", d)
             except Exception as e:
@@ -321,6 +355,26 @@ class Recorder:
             await asyncio.sleep(300)
             LOG.info("packets %d, frames lost %d, pending %d, box packets %d, box frames lost %d",
                      self.packets, self.ring.lost, len(self.pending), self.box_packets, self.box_ring.lost)
+
+
+async def notify(message):
+    """Phone notification to Gabe plus a Home Assistant notification. True if sent."""
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:
+        LOG.warning("notify skipped (no token): %s", message)
+        return False
+    import aiohttp
+    ok = False
+    try:
+        async with aiohttp.ClientSession(headers={"Authorization": "Bearer " + token}) as s:
+            for svc, data in (("notify/mobile_app_rdr_iphone", {"title": "Registrazioni Gervasia", "message": message}),
+                              ("persistent_notification/create", {"title": "Registrazioni Gervasia", "message": message})):
+                async with s.post("http://supervisor/core/api/services/" + svc, json=data) as r:
+                    ok = ok or r.status < 300
+        LOG.info("notified: %s", message)
+    except Exception as e:
+        LOG.warning("notify failed: %s", e)
+    return ok
 
 
 class Udp(asyncio.DatagramProtocol):
