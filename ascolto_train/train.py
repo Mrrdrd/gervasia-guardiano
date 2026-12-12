@@ -113,25 +113,18 @@ if opts.get("mode") == "audit":
     GERV = [g if os.path.exists(g) else g.replace("/config/", "/homeassistant/") for g in GERV]
 
     def scores(a, make, window):
-        """Highest average of `window` consecutive model outputs, like the device does."""
+        """Highest probability the model reports over the clip. pymicro_wakeword already
+        averages the last few outputs (the model's sliding window, like the device) and
+        answers 0.0 on the frames where it does not run, so the plain maximum is right."""
         mw = make()
         ft = MicroWakeWordFeatures()
         x = np.concatenate([np.zeros(8000, np.int16), a, np.zeros(8000, np.int16)])
-        hist, best_w, best_t = [], 0.0, 0.0
-        n = 0
+        best_w, best_t = 0.0, 0.0
         for i in range(0, len(x) - 160, 160):
             for f in ft.process_streaming(x[i:i + 160].tobytes()):
-                pr = mw.process_streaming_prob(f)
-                if pr is None:
-                    # the model only answers every few frames; a missing answer is not a 0
-                    continue
-                hist.append(pr)
-                n += 1
-                if len(hist) > window:
-                    hist.pop(0)
-                m = sum(hist) / len(hist)
-                if m > best_w:
-                    best_w, best_t = m, i / 16000 - 0.5
+                pr = mw.process_streaming_prob(f) or 0.0
+                if pr > best_w:
+                    best_w, best_t = pr, i / 16000 - 0.5
         mw.close()
         return best_w, best_t
 
