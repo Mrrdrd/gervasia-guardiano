@@ -121,7 +121,10 @@ if opts.get("mode") == "audit":
         n = 0
         for i in range(0, len(x) - 160, 160):
             for f in ft.process_streaming(x[i:i + 160].tobytes()):
-                pr = mw.process_streaming_prob(f) or 0.0
+                pr = mw.process_streaming_prob(f)
+                if pr is None:
+                    # the model only answers every few frames; a missing answer is not a 0
+                    continue
                 hist.append(pr)
                 n += 1
                 if len(hist) > window:
