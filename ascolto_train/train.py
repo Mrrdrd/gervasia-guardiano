@@ -94,6 +94,152 @@ def cut(a, start_s, end_s):
     return a[s:e]
 
 
+# ---------------------------------------------------------------- audit mode
+# Gabe, Dec 12: sort the clips saved since v4e (Dec 5) by which wake word they hold,
+# so he only listens to the doubtful ones. Nothing is trained, nothing is deleted:
+# clips are COPIED into /share/ascolto/review/<folder>/, numbered after the last
+# number already used, and every score goes in a CSV.
+if opts.get("mode") == "audit":
+    import datetime as dt
+    from pymicro_wakeword import MicroWakeWord, MicroWakeWordFeatures, Model
+
+    A_FROM = str(opts.get("audit_from", "20261205"))
+    A_TO = str(opts.get("audit_to", dt.date.today().strftime("%Y%m%d")))
+    SRC = "/share/ascolto"
+    REV = f"{SRC}/review"
+    DEST = f"{REV}/" + opts.get("audit_folder", "7 Since v4e")
+    GERV = ["/config/esphome/hey_gervasia_v4e/hey_gervasia_v4e.json",
+            "/config/esphome/hey_gervasia_v2/hey_gervasia_v2.json"]
+    GERV = [g if os.path.exists(g) else g.replace("/config/", "/homeassistant/") for g in GERV]
+
+    def scores(a, make, window):
+        """Highest average of `window` consecutive model outputs, like the device does."""
+        mw = make()
+        ft = MicroWakeWordFeatures()
+        x = np.concatenate([np.zeros(8000, np.int16), a, np.zeros(8000, np.int16)])
+        hist, best_w, best_t = [], 0.0, 0.0
+        n = 0
+        for i in range(0, len(x) - 160, 160):
+            for f in ft.process_streaming(x[i:i + 160].tobytes()):
+                pr = mw.process_streaming_prob(f) or 0.0
+                hist.append(pr)
+                n += 1
+                if len(hist) > window:
+                    hist.pop(0)
+                m = sum(hist) / len(hist)
+                if m > best_w:
+                    best_w, best_t = m, i / 16000 - 0.5
+        mw.close()
+        return best_w, best_t
+
+    def read_any(path):
+        with wave.open(path) as w:
+            ch, n = w.getnchannels(), w.getnframes()
+            a = np.frombuffer(w.readframes(n), dtype="<i2")
+        return [a.reshape(-1, ch)[:, c].copy() for c in range(ch)] if ch > 1 else [a.copy()]
+
+    # transcripts said right after each moment (Chi parla log)
+    talk = []
+    try:
+        for line in open("/share/chi_parla/log.jsonl", encoding="utf-8", errors="replace"):
+            try:
+                j = json.loads(line)
+                talk.append((float(j.get("t", 0)), str(j.get("testo") or "")))
+            except Exception:
+                pass
+    except OSError:
+        pass
+
+    def said_after(t):
+        return " | ".join(x for tt, x in talk if t - 1 <= tt <= t + 30 and x)[:200]
+
+    # last number already used in the review folders
+    last = 0
+    for f in glob.glob(f"{SRC}/review*.csv") + glob.glob(f"{REV}/**/*.csv", recursive=True):
+        try:
+            for row in csv.reader(open(f)):
+                for c in row[:2]:
+                    if c.strip().isdigit():
+                        last = max(last, int(c))
+        except Exception:
+            pass
+    for f in glob.glob(f"{REV}/**/*.wav", recursive=True):
+        m = re.match(r"(\d+)", os.path.basename(f))
+        if m:
+            last = max(last, int(m.group(1)))
+    log("audit", A_FROM, "to", A_TO, "numbering after", last)
+
+    rows = []
+    days = sorted(d for d in os.listdir(SRC) if d.isdigit() and A_FROM <= d <= A_TO)
+    for d in days:
+        idx = f"{SRC}/{d}/index.csv"
+        if not os.path.exists(idx):
+            continue
+        for r in csv.DictReader(open(idx)):
+            f = f"{SRC}/{d}/{r['file']}"
+            if not os.path.exists(f):
+                continue
+            try:
+                chans = read_any(f)
+            except Exception as e:
+                log("skip", f, e)
+                continue
+            g, gt, gm = 0.0, 0.0, ""
+            for path in GERV:
+                for a in chans:
+                    sc, t = scores(a, lambda: MicroWakeWord.from_config(path), 5)
+                    if sc > g:
+                        g, gt, gm = sc, t, os.path.basename(path).split("_")[-1].split(".")[0]
+            al = max(scores(a, lambda: MicroWakeWord.from_builtin(Model.ALEXA), 5)[0] for a in chans)
+            ja = max(scores(a, lambda: MicroWakeWord.from_builtin(Model.HEY_JARVIS), 5)[0] for a in chans)
+            t_ev = dt.datetime.fromisoformat(r["time"]).timestamp()
+            if g >= 0.6 and g > al + 0.15:
+                group = "1 Ehi Gervasia"
+            elif al >= 0.6 and al > g + 0.15:
+                group = "3 Alexa"
+            elif ja >= 0.6 and ja > g + 0.15:
+                group = "3 Alexa"
+            elif max(g, al) >= 0.25:
+                group = "2 Unsure"
+            else:
+                group = "4 Nothing"
+            rows.append(dict(day=d, file=r["file"], kind=r["kind"], gervasia=round(g, 3), model=gm,
+                             at_s=round(gt, 1), alexa=round(al, 3), jarvis=round(ja, 3), group=group,
+                             said_after=said_after(t_ev)))
+        log("audit day", d, "done,", len(rows), "clips so far")
+
+    # copy: everything except plain "near"/"_box" clips that hold nothing
+    os.makedirs(DEST, exist_ok=True)
+    order = {"1 Ehi Gervasia": 0, "2 Unsure": 1, "3 Alexa": 2, "4 Nothing": 3}
+    rows.sort(key=lambda x: (order[x["group"]], x["day"], x["file"]))
+    n = last
+    for x in rows:
+        x["number"] = ""
+        if x["group"] == "4 Nothing" and (x["kind"].startswith("near") or x["kind"].endswith("_box")):
+            continue
+        n += 1
+        x["number"] = n
+        folder = f"{DEST}/{x['group']}"
+        os.makedirs(folder, exist_ok=True)
+        shutil.copy(f"{SRC}/{x['day']}/{x['file']}", f"{folder}/{n:03d} {x['day'][4:]} {x['file']}")
+    with open(f"{DEST}/scores.csv", "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=["number", "group", "day", "file", "kind", "gervasia", "model",
+                                           "at_s", "alexa", "jarvis", "said_after"])
+        w.writeheader()
+        for x in rows:
+            w.writerow(x)
+    summary = {}
+    for x in rows:
+        k = (x["group"], x["kind"].replace("_esp32_s3_box_3_63bb38", "_box"))
+        summary[k] = summary.get(k, 0) + 1
+    with open(f"{DEST}/summary.txt", "w") as fh:
+        fh.write(f"Clips {A_FROM} to {A_TO}: {len(rows)} scored, numbered {last + 1} to {n}\n")
+        for (gname, kind), c in sorted(summary.items()):
+            fh.write(f"{gname:16s} {kind:28s} {c}\n")
+    log("audit finished:", len(rows), "clips scored, copied", n - last, "numbered", last + 1, "to", n)
+    sys.exit(0)
+
+
 # ---------------------------------------------------------------- 1. voices
 import urllib.request
 

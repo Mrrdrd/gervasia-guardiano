@@ -2,7 +2,7 @@
 # ReSpeaker clips saved by Ascolto plus the family recordings. Runs once, then stops.
 # Nothing is installed on the devices: the model lands in /share/ascolto/train/.
 name: Ascolto Training
-version: "0.1.0"
+version: "0.2.0"
 slug: ascolto_train
 description: One-off training of the "Ehi Gervasia" wake word on real ReSpeaker audio. Output goes to /share/ascolto/train.
 arch: [amd64]
@@ -13,10 +13,15 @@ map:
   - share:rw
   - homeassistant_config:ro
 options:
+  mode: train
   samples_per_combo: 1200
   training_steps: 20000
   threads: 4
 schema:
+  mode: list(train|audit)
+  audit_from: str?
+  audit_to: str?
+  audit_folder: str?
   samples_per_combo: int(100,5000)
   training_steps: int(1000,60000)
   threads: int(1,8)
