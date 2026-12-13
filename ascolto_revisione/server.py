@@ -104,8 +104,11 @@ def list_clips():
                     'file': rel, 'kind': (row.get('kind') or '').strip(), 'time': t,
                     'seconds': _num(row.get('seconds')), 'event_at_s': _num(row.get('event_at_s')), 'prob': prob,
                     'label': lab,
-                    # a call or other verdict with no selected part (older reviews) still needs its part
-                    'needs_cut': lab in ('call', 'other') and not has_cut,
+                    # an "Ehi Gervàsia" verdict with no selected part (older reviews) still needs its part
+                    'needs_cut': lab == 'call' and not has_cut,
+                    # Gabe, Dec 13: "not Ehi Gervàsia" verdicts saved before 0.1.1, with no part, are set aside for now:
+                    # not used for training and not asked again
+                    'discarded': lab == 'other' and not has_cut,
                     'crop': [_num((rv or {}).get('crop_start_s')), _num((rv or {}).get('crop_end_s'))] if rv else None,
                 })
     clips.sort(key=lambda c: c['time'])

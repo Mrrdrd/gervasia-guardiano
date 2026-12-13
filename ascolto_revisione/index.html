@@ -124,7 +124,7 @@ async function show() {
   const t = new Date(c.time);
   $('meta').innerHTML = `<span><b>${t.toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })} ${t.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</b></span>`
     + `<span>${KIND[c.kind] || c.kind}</span>` + (c.prob != null ? `<span>punteggio ${Number(c.prob).toFixed(2)}</span>` : '')
-    + (c.label ? `<span class="done">✓ ${LBL[c.label] || c.label}${c.needs_cut ? ' · manca il pezzo' : ''}</span>` : '');
+    + (c.label ? `<span class="done">✓ ${LBL[c.label] || c.label}${c.needs_cut ? ' · manca il pezzo' : ''}${c.discarded ? ' · scartata, senza pezzo (non usata)' : ''}</span>` : '');
   buf = null; peaks = null; draw();
   try {
     const r = await fetch('api/audio?f=' + encodeURIComponent(c.file));
