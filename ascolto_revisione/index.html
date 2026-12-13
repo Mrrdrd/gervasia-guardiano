@@ -79,7 +79,7 @@
   <div class="msg" id="msg"></div>
   <div class="keys">Tastiera: spazio ascolta · S solo il pezzo · 1 Ehi Gervàsia · 2 non è · 3 non so · ← →</div>
 </div>
-<div id="empty" class="empty" hidden></div>
+<div id="empty" class="empty" hidden><div id="emptytxt"></div><button class="small" id="bPrev2" style="margin-top:14px">← Indietro</button></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -113,14 +113,14 @@ function applyFilter(keepPos) {
 }
 function progress() {
   const done = all.filter((c) => c.label && !c.needs_cut).length;
-  $('prog').textContent = `${done} rivedute su ${all.length} clip dal 4 dicembre (v4e)` + (list.length ? ` · ${pos + 1} di ${list.length} qui` : '');
+  $('prog').textContent = `${done} rivedute su ${all.length} clip dal 4 dicembre (v4e)` + (list.length && pos < list.length ? ` · ${pos + 1} di ${list.length} qui` : '');
   $('barfill').style.width = (all.length ? 100 * done / all.length : 0) + '%';
 }
 async function show() {
   stop(); say('');
   const c = list[pos];
   $('main').hidden = !c; $('empty').hidden = !!c;
-  if (!c) { $('empty').textContent = filter === 'todo' ? 'Finito: nessuna clip da rivedere con questo filtro.' : 'Nessuna clip con questo filtro.'; return; }
+  if (!c) { $('bPrev2').hidden = pos === 0; $('emptytxt').textContent = filter === 'todo' ? 'Finito: nessuna clip da rivedere con questo filtro.' : 'Nessuna clip con questo filtro.'; return; }
   const t = new Date(c.time);
   $('meta').innerHTML = `<span><b>${t.toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })} ${t.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</b></span>`
     + `<span>${KIND[c.kind] || c.kind}</span>` + (c.prob != null ? `<span>punteggio ${Number(c.prob).toFixed(2)}</span>` : '')
@@ -206,7 +206,7 @@ async function verdict(label) {
     if (!d.ok) throw new Error(d.error || 'errore');
     c.label = label; c.crop = label !== 'unclear' ? [body.start, body.end] : null; c.needs_cut = false;
     say('Salvato: ' + LBL[label], 'ok');
-    if (filter === 'todo') { list.splice(pos, 1); if (pos >= list.length) pos = Math.max(0, list.length - 1); } else pos = Math.min(list.length - 1, pos + 1);
+    pos = Math.min(list.length, pos + 1);
     progress(); await show(); if (buf) play(0);
   } catch (e) { say('Non salvato: ' + e.message, 'err'); }
   finally { ['bYes', 'bNo', 'bUnsure'].forEach((id) => $(id).disabled = false); }
@@ -216,6 +216,7 @@ $('bNo').onclick = () => verdict('other');
 $('bUnsure').onclick = () => verdict('unclear');
 $('bSkip').onclick = async () => { if (pos < list.length - 1) { pos++; progress(); await show(); if (buf) play(0); } };
 $('bPrev').onclick = async () => { if (pos > 0) { pos--; progress(); await show(); if (buf) play(0); } };
+$('bPrev2').onclick = () => $('bPrev').click();
 document.querySelectorAll('.chip').forEach((b) => b.addEventListener('click', () => {
   document.querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === b)); filter = b.dataset.f; applyFilter(false);
 }));

@@ -142,6 +142,14 @@ def save_review(rel, label, start, end):
     total = len(frames) / (width * chans) / rate
     sha = hashlib.sha256(frames).hexdigest()
     crop_file, cs, ce = '', '', ''
+    base = rel.replace('/', '_')[:-4]
+    for old in ('_ehi_gervasia.wav', '_non_ehi_gervasia.wav'):
+        if label == 'call' and old == '_ehi_gervasia.wav' or label == 'other' and old == '_non_ehi_gervasia.wav':
+            continue
+        try:
+            os.remove(os.path.join(CROPS, base + old))
+        except FileNotFoundError:
+            pass
     if label in ('call', 'other'):
         if start is None or end is None:
             raise ValueError('seleziona il pezzo')
@@ -151,7 +159,7 @@ def save_review(rel, label, start, end):
         a = int(round(start * rate)) * width * chans
         b = int(round(end * rate)) * width * chans
         os.makedirs(CROPS, exist_ok=True)
-        crop_name = rel.replace('/', '_')[:-4] + ('_ehi_gervasia.wav' if label == 'call' else '_non_ehi_gervasia.wav')
+        crop_name = base + ('_ehi_gervasia.wav' if label == 'call' else '_non_ehi_gervasia.wav')
         with wave.open(os.path.join(CROPS, crop_name), 'wb') as o:
             o.setnchannels(chans)
             o.setsampwidth(width)
