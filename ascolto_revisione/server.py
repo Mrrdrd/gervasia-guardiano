@@ -64,9 +64,10 @@ def read_reviews():
     if not os.path.exists(REVIEWS):
         return out
     with open(REVIEWS, newline='', encoding='utf-8') as f:
-        for row in csv.DictReader(f):
+        for n, row in enumerate(csv.DictReader(f), 1):
             fn = (row.get('file') or '').strip()
             if fn and (row.get('human_label') or '').strip():
+                row['_n'] = n  # order of writing: a higher number is a later review
                 out[fn] = row
     return out
 
@@ -109,6 +110,7 @@ def list_clips():
                     'needs_cut': False,
                     'discarded': lab in ('call', 'other') and not has_cut,
                     'crop': [_num((rv or {}).get('crop_start_s')), _num((rv or {}).get('crop_end_s'))] if rv else None,
+                    'rn': (rv or {}).get('_n'),
                 })
     clips.sort(key=lambda c: c['time'])
     return clips
