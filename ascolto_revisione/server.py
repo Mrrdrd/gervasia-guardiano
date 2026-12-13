@@ -2,8 +2,9 @@
 
 Reads /share/ascolto/<YYYYMMDD>/index.csv and the wav files next to it (written by the Ascolto app),
 shows them in a small web page (Home Assistant sidebar, through ingress) and writes every verdict to
-/share/ascolto/human_reviews/reviews.csv. A clip marked "call" is also cut to the selected part and saved in
-/share/ascolto/human_reviews/crops/. Nothing in the day folders is changed or deleted.
+/share/ascolto/human_reviews/reviews.csv. For "call" and "other" only the selected part counts: it is cut out and saved in
+/share/ascolto/human_reviews/crops/ (Gabe, Dec 13: train "not Ehi Gervàsia" on the selected part too, not the whole
+clip). "unclear" clips are not used. Nothing in the day folders is changed or deleted.
 Standard library only.
 """
 import csv
@@ -97,10 +98,14 @@ def list_clips():
                     pass
                 rel = day + '/' + name
                 rv = reviews.get(rel)
+                lab = (rv or {}).get('human_label') or None
+                has_cut = bool(rv and (rv.get('crop_file') or '').strip())
                 clips.append({
                     'file': rel, 'kind': (row.get('kind') or '').strip(), 'time': t,
                     'seconds': _num(row.get('seconds')), 'event_at_s': _num(row.get('event_at_s')), 'prob': prob,
-                    'label': (rv or {}).get('human_label') or None,
+                    'label': lab,
+                    # a call or other verdict with no selected part (older reviews) still needs its part
+                    'needs_cut': lab in ('call', 'other') and not has_cut,
                     'crop': [_num((rv or {}).get('crop_start_s')), _num((rv or {}).get('crop_end_s'))] if rv else None,
                 })
     clips.sort(key=lambda c: c['time'])
@@ -135,16 +140,16 @@ def save_review(rel, label, start, end):
     total = len(frames) / (width * chans) / rate
     sha = hashlib.sha256(frames).hexdigest()
     crop_file, cs, ce = '', '', ''
-    if label == 'call':
+    if label in ('call', 'other'):
         if start is None or end is None:
-            raise ValueError('seleziona il pezzo con "Ehi Gervàsia"')
+            raise ValueError('seleziona il pezzo')
         start, end = max(0.0, float(start)), min(total, float(end))
         if end - start < 0.2:
             raise ValueError('il pezzo selezionato è troppo corto')
         a = int(round(start * rate)) * width * chans
         b = int(round(end * rate)) * width * chans
         os.makedirs(CROPS, exist_ok=True)
-        crop_name = rel.replace('/', '_')[:-4] + '_ehi_gervasia.wav'
+        crop_name = rel.replace('/', '_')[:-4] + ('_ehi_gervasia.wav' if label == 'call' else '_non_ehi_gervasia.wav')
         with wave.open(os.path.join(CROPS, crop_name), 'wb') as o:
             o.setnchannels(chans)
             o.setsampwidth(width)

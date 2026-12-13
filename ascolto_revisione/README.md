@@ -6,5 +6,7 @@ A page in the Home Assistant sidebar to go through the clips saved by Ascolto si
 - Reads `/share/ascolto/<day>/index.csv` and the clips next to it. Never changes or deletes them.
 - Writes every verdict to `/share/ascolto/human_reviews/reviews.csv` (labels `call`, `other`, `unclear`, the same
   words already in that file), with three extra columns for the cut: `crop_start_s`, `crop_end_s`, `crop_file`.
-- A clip marked "Ehi Gervàsia" is also saved cut to the chosen part in `/share/ascolto/human_reviews/crops/`.
+- Only the selected part counts, for "Ehi Gervàsia" and for "not Ehi Gervàsia" alike (Dec 13): it is saved cut in
+  `/share/ascolto/human_reviews/crops/` (`..._ehi_gervasia.wav` or `..._non_ehi_gervasia.wav`). "Non so" clips are not used.
+- Older "call" or "other" verdicts with no selected part show up again under "Da rivedere", marked "manca il pezzo".
 - Works on the phone: drag on the waveform to choose the part, tap to listen from there.

@@ -57,7 +57,7 @@
 <div id="main" class="card" hidden>
   <div class="meta" id="meta"></div>
   <div class="wavebox" id="wavebox"><canvas id="wave"></canvas></div>
-  <div class="hint">Trascina sull'onda per scegliere il pezzo con "Ehi Gervàsia". Tocca per ascoltare da lì.</div>
+  <div class="hint">Trascina sull'onda per scegliere il pezzo: "Ehi Gervàsia", oppure la parola che l'ha quasi svegliata. Solo il pezzo viene usato. Tocca per ascoltare da lì.</div>
   <div class="adj">
     <button data-adj="s,-0.1">inizio −</button><button data-adj="s,0.1">inizio +</button>
     <button data-adj="e,-0.1">fine −</button><button data-adj="e,0.1">fine +</button>
@@ -106,13 +106,13 @@ async function load() {
 }
 function applyFilter(keepPos) {
   const cur = list[pos] && list[pos].file;
-  list = all.filter((c) => (filter === 'all' || (filter === 'todo' ? !c.label : !!c.label)) && (!kindF || c.kind === kindF));
+  list = all.filter((c) => (filter === 'all' || (filter === 'todo' ? (!c.label || c.needs_cut) : (!!c.label && !c.needs_cut))) && (!kindF || c.kind === kindF));
   pos = keepPos && cur ? Math.max(0, list.findIndex((c) => c.file === cur)) : 0;
   progress();
   show();
 }
 function progress() {
-  const done = all.filter((c) => c.label).length;
+  const done = all.filter((c) => c.label && !c.needs_cut).length;
   $('prog').textContent = `${done} rivedute su ${all.length} clip dal 4 dicembre (v4e)` + (list.length ? ` · ${pos + 1} di ${list.length} qui` : '');
   $('barfill').style.width = (all.length ? 100 * done / all.length : 0) + '%';
 }
@@ -124,7 +124,7 @@ async function show() {
   const t = new Date(c.time);
   $('meta').innerHTML = `<span><b>${t.toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })} ${t.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</b></span>`
     + `<span>${KIND[c.kind] || c.kind}</span>` + (c.prob != null ? `<span>punteggio ${Number(c.prob).toFixed(2)}</span>` : '')
-    + (c.label ? `<span class="done">✓ ${LBL[c.label] || c.label}</span>` : '');
+    + (c.label ? `<span class="done">✓ ${LBL[c.label] || c.label}${c.needs_cut ? ' · manca il pezzo' : ''}</span>` : '');
   buf = null; peaks = null; draw();
   try {
     const r = await fetch('api/audio?f=' + encodeURIComponent(c.file));
@@ -198,13 +198,13 @@ $('playSel').onclick = () => sel && play(sel[0], sel[1] - sel[0]);
 async function verdict(label) {
   const c = list[pos]; if (!c || !buf) return;
   const body = { file: c.file, label };
-  if (label === 'call') { if (!sel) return say('Seleziona prima il pezzo.', 'err'); body.start = sel[0]; body.end = sel[1]; }
+  if (label !== 'unclear') { if (!sel) return say('Seleziona prima il pezzo.', 'err'); body.start = sel[0]; body.end = sel[1]; }
   ['bYes', 'bNo', 'bUnsure'].forEach((id) => $(id).disabled = true);
   try {
     const r = await fetch('api/review', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const d = await r.json();
     if (!d.ok) throw new Error(d.error || 'errore');
-    c.label = label; c.crop = label === 'call' ? [body.start, body.end] : null;
+    c.label = label; c.crop = label !== 'unclear' ? [body.start, body.end] : null; c.needs_cut = false;
     say('Salvato: ' + LBL[label], 'ok');
     if (filter === 'todo') { list.splice(pos, 1); if (pos >= list.length) pos = Math.max(0, list.length - 1); } else pos = Math.min(list.length - 1, pos + 1);
     progress(); await show(); if (buf) play(0);

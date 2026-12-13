@@ -1,5 +1,5 @@
 name: Ascolto revisione
-version: "0.1.0"
+version: "0.1.1"
 slug: ascolto_revisione
 description: >-
   Go through the clips Ascolto saved since the v4e model went live, say whether
