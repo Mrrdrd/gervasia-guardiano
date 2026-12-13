@@ -1,0 +1,24 @@
+name: Ascolto revisione
+version: "0.1.0"
+slug: ascolto_revisione
+description: >-
+  Go through the clips Ascolto saved since the v4e model went live, say whether
+  each one is "Ehi Gervàsia" and cut out the part with the wake word. Verdicts go
+  to /share/ascolto/human_reviews/reviews.csv.
+url: https://github.com/Mrrdrd/gervasia-guardiano
+arch:
+  - amd64
+init: false
+boot: auto
+startup: application
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:waveform
+panel_title: Revisione Ehi Gervàsia
+map:
+  - type: share
+    read_only: false
+options:
+  since: "2026-12-04T20:43:00"
+schema:
+  since: str

@@ -23,3 +23,7 @@ Home-specific instructions and settings never live in this repository.
 ## Chi parla (chi_parla/)
 
 Speech to text for Gervàsia that also recognises who is speaking. Home Assistant sends each request's audio here over Wyoming; it is streamed on to Home Assistant Cloud speech to text as before, and a local CAM++ model (3D-Speaker) compares the voice with the family voiceprints, writing "Name|alta|time" to input_text.chi_parla before the transcript returns. Voiceprints are kept only on the HP in /share/chi_parla/voiceprints.json, never in this repository.
+
+## Ascolto revisione (ascolto_revisione/)
+
+A page in the Home Assistant sidebar ("Revisione Ehi Gervàsia", also on the phone app) to go through the clips the Ascolto app saved since the v4e model went live (Dec 4, 20:43). For each clip: listen, say whether it is "Ehi Gervàsia", and drag on the waveform to cut out the part with the wake word. Verdicts are appended to /share/ascolto/human_reviews/reviews.csv (labels call, other, unclear, plus crop_start_s, crop_end_s, crop_file); cut clips go to /share/ascolto/human_reviews/crops/. The clips themselves are never changed, and no recording is ever kept in this repository.
