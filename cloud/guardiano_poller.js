@@ -196,10 +196,7 @@
         G.music = { title: a.media_title, artist: a.media_artist, content_id: a.media_content_id, duration: a.media_duration,
           position: a.media_position, at: Date.parse(a.media_position_updated_at || n.last_updated) };
       } else if (o && o.state === 'playing' && G.music) {
-        const m = G.music, pos = m.position != null ? m.position + (Date.now() - m.at) / 1000 : null;
-        push({ kind: 'music_stop', time: NY(Date.now()), to: n.state, title: clean(m.title, 120), artist: clean(m.artist, 80),
-          content_id: clean(m.content_id, 200), position_s: pos && Math.round(pos), duration_s: m.duration && Math.round(m.duration),
-          near_end: !!(pos && m.duration && m.duration - pos < 15) });
+        // Dec 14, Gabe: the guardian must never restart music, so a stop is not reported at all
         G.music = null;
       }
       return;
