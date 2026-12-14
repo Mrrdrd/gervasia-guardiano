@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from functools import partial
 
@@ -125,7 +126,42 @@ ECHO_MARKERS = ("famiglia italiana parla in casa", "nomi e titoli frequenti")
 
 def is_prompt_echo(text: str) -> bool:
     t = (text or "").lower()
-    return any(m in t for m in ECHO_MARKERS)
+    return any(m in t for m in ECHO_MARKERS) or is_hint_only(text)
+
+
+# Gabe, Dec 13: during follow-up listening over a film (the Grinch), speech to text heard nothing clear and
+# returned single names from its hint, first "Gervàsia" and then "Il paradiso delle signore", and Gervàsia
+# switched the TV. A transcript made only of names from the hint (the list in the OpenAI STT settings) is
+# treated as nothing heard. A real request always has more words around the name.
+HINT_ITEMS = ["Gervàsia", "Jarvis", "Alexa", "Arianna", "Netflix", "YouTube", "Disney+", "Hulu", "Spotify",
+              "RaiPlay", "La7", "Paw Patrol", "Peppa Pig", "Bluey", "CoComelon", "Miss Rachel",
+              "Baa Baa Black Sheep", "Wheels on the Bus", "Twinkle Twinkle Little Star", "Ligabue",
+              "Il paradiso delle signore", "Soundbar", "torna al PC", "modalità arte", "luci del salotto",
+              "cucina", "ingresso"]
+FILLER = {"ehi", "hey", "ei", "e", "ok", "okay"}
+
+
+def _norm(t: str) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFKD", (t or "").lower())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", t).split())
+
+
+_HINT_NORM = sorted({_norm(x) for x in HINT_ITEMS if _norm(x)}, key=len, reverse=True)
+
+
+def is_hint_only(text: str) -> bool:
+    t = " " + _norm(text) + " "
+    if not t.strip():
+        return False
+    found = False
+    for h in _HINT_NORM:
+        if f" {h} " in t:
+            found = True
+            while f" {h} " in t:
+                t = t.replace(f" {h} ", " ")
+    return found and all(w in FILLER for w in t.split())
 
 
 SAVE_NEG = bool(OPT.get("save_negatives", True))
