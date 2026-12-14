@@ -190,6 +190,8 @@
     if (id.startsWith('assist_satellite.')) { G.hotUntil = Date.now() + 25000; return; }
     if (id === 'media_player.library_vera' && n) {
       const a = n.attributes || {};
+      // Dec 14: the Beam playing the TV's own sound ("TV Audio") is not music: never report it as music that stopped
+      if (/^tv audio$/i.test(String(a.media_title || '').trim()) || /^tv$/i.test(String(a.source || '').trim())) { G.music = null; return; }
       if (n.state === 'playing') {
         G.music = { title: a.media_title, artist: a.media_artist, content_id: a.media_content_id, duration: a.media_duration,
           position: a.media_position, at: Date.parse(a.media_position_updated_at || n.last_updated) };
